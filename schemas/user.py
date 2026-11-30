@@ -7,7 +7,7 @@ class UserCreate(BaseModel):
     name: str
     email: EmailStr
     password: str = Field(min_length=6, max_length=72)
-    role: Optional[str] = "Employee"
+    role: Optional[str] = None
     leadership_title: Optional[str] = None
 
 
@@ -17,6 +17,7 @@ class UserResponse(BaseModel):
     email: EmailStr
     role: str
     leadership_title: Optional[str] = None
+    must_change_password: bool = False
     is_active: bool
     created_at: datetime
 

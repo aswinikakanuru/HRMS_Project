@@ -202,17 +202,9 @@ def get_dashboard_history(
     employee: Employee = Depends(get_current_employee),
     current_user: User = Depends(get_current_user),
 ):
-    """Return scoped Leave & WFH history for the Home dashboard."""
-    visible_ids = get_visible_employee_ids(session, current_user, employee)
-    if current_user.role == "Employee":
-        visible_ids = [employee.id]
-    visible_set = set(visible_ids) if visible_ids is not None else None
-
-    emp_map = {e.id: e for e in session.exec(select(Employee)).all()}
+    """Return strictly the signed-in user's own Leave & WFH history for the Home dashboard."""
+    emp_map = {employee.id: employee}
     lt_map = {lt.id: lt.name for lt in session.exec(select(LeaveType)).all()}
-
-    def _in_scope(emp_id: int) -> bool:
-        return visible_set is None or emp_id in visible_set
 
     def _emp_label(emp_id: int) -> tuple[str, str]:
         emp = emp_map.get(emp_id)
@@ -220,14 +212,16 @@ def get_dashboard_history(
             return f"Emp {emp_id}", ""
         return f"{emp.firstname} {emp.lastname}".strip(), emp.employee_code or ""
 
-    leave_rows = [
-        r for r in session.exec(select(LeaveRequest).order_by(LeaveRequest.applied_at.desc(), LeaveRequest.id.desc())).all()
-        if _in_scope(r.employee_id)
-    ][:30]
-    wfh_rows = [
-        r for r in session.exec(select(WFHRequest).order_by(WFHRequest.applied_at.desc(), WFHRequest.id.desc())).all()
-        if _in_scope(r.employee_id)
-    ][:30]
+    leave_rows = session.exec(
+        select(LeaveRequest)
+        .where(LeaveRequest.employee_id == employee.id)
+        .order_by(LeaveRequest.applied_at.desc(), LeaveRequest.id.desc())
+    ).all()[:30]
+    wfh_rows = session.exec(
+        select(WFHRequest)
+        .where(WFHRequest.employee_id == employee.id)
+        .order_by(WFHRequest.applied_at.desc(), WFHRequest.id.desc())
+    ).all()[:30]
 
     leave_history = []
     for l in leave_rows:

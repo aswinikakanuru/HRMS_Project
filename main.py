@@ -20,6 +20,7 @@ from routers.wfh import router as wfh_router
 from routers.notification import router as notification_router
 from routers.dashboard import router as dashboard_router
 from routers.holiday import router as holiday_router
+from routers.helpdesk import router as helpdesk_router
 
 
 @asynccontextmanager
@@ -56,6 +57,7 @@ app.include_router(wfh_router)
 app.include_router(notification_router)
 app.include_router(dashboard_router)
 app.include_router(holiday_router)
+app.include_router(helpdesk_router)
 
 if os.path.exists("frontend"):
     app.mount("/static", StaticFiles(directory="frontend"), name="static")

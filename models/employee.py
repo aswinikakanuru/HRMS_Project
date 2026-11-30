@@ -15,8 +15,8 @@ class Employee(SQLModel, table=True):
     phone: Optional[str] = None
     date_of_birth: Optional[date] = None
     joining_date: date
-    department_id: int = Field(foreign_key="departments.id")
-    designation_id: int = Field(foreign_key="designations.id")
+    department_id: Optional[int] = Field(default=None, foreign_key="departments.id")
+    designation_id: Optional[int] = Field(default=None, foreign_key="designations.id")
     manager_id: Optional[int] = Field(default=None, foreign_key="employees.id")
     shift_id: Optional[int] = Field(default=None, foreign_key="shifts.id")
     profile_pic: Optional[str] = Field(default=None)

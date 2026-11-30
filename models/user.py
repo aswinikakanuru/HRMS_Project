@@ -13,5 +13,6 @@ class User(SQLModel, table=True):
     # 5 Roles: Leadership (CEO / Director), Admin, Manager, HR, Employee
     role: str = Field(default="Employee")
     leadership_title: Optional[str] = Field(default=None)  # e.g., "CEO", "Director"
+    must_change_password: bool = Field(default=False)
     is_active: bool = Field(default=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

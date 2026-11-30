@@ -5,9 +5,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from database import get_session
 from schemas.user import UserCreate, UserResponse
-from schemas.auth import LoginRequest, TokenResponse
-from services.auth_service import register_user, login_user
-from dependencies.auth import get_current_user, require_roles
+from schemas.auth import ChangePasswordRequest, LoginRequest, TokenResponse
+from services.auth_service import change_user_password, register_user, login_user
+from dependencies.auth import get_current_user, get_current_user_allow_otp, require_roles
 from models.user import User
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -22,6 +22,8 @@ def register(
     try:
         new_user = register_user(session=session, user_data=user_data)
         return new_user
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except IntegrityError as e:
@@ -87,7 +89,23 @@ def login_json(
         )
     return token
 
-# Get Current Logged-in User
+# Get Current Logged-in User (allowed during OTP password-change flow)
 @router.get("/getuser", response_model=UserResponse)
-def get_user(current_user: User = Depends(get_current_user)):
+def get_user(current_user: User = Depends(get_current_user_allow_otp)):
     return current_user
+
+
+# Change Password (used after Admin issues one-time password, or anytime by the user)
+@router.post("/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user_allow_otp),
+):
+    change_user_password(
+        session=session,
+        user=current_user,
+        current_password=payload.current_password,
+        new_password=payload.new_password,
+    )
+    return {"message": "Password changed successfully.", "must_change_password": False}

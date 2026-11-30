@@ -9,7 +9,13 @@ from models.designation import Designation
 from models.employee import Employee
 from models.shift import Shift
 from models.user import User
-from schemas.employee import EmployeeCreate, EmployeeDirectoryItem, EmployeeResponse, EmployeeUpdate
+from schemas.employee import (
+    EmployeeCreate,
+    EmployeeDirectoryItem,
+    EmployeeHRAssignment,
+    EmployeeResponse,
+    EmployeeUpdate,
+)
 from services.approval_service import get_visible_employee_ids
 
 AVATAR_UPLOAD_DIR = os.path.join("frontend", "uploads", "avatars")
@@ -51,6 +57,7 @@ def format_employee(session: Session, emp: Employee) -> EmployeeResponse:
         shift_name=shift.name if shift else "General Shift",
         role=user.role if user else "Employee",
         leadership_title=user.leadership_title if user else None,
+        must_change_password=bool(user.must_change_password) if user else False,
         profile_pic=emp.profile_pic,
         employee_status=emp.employee_status,
     )
@@ -59,8 +66,21 @@ def format_employee(session: Session, emp: Employee) -> EmployeeResponse:
 def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeResponse:
     from services.auth_service import hash_password
 
+    if (
+        emp_data.role is not None
+        or emp_data.leadership_title is not None
+        or emp_data.designation_id is not None
+        or emp_data.department_id is not None
+        or emp_data.manager_id is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin can only create employees with email and one-time password. Only HR can assign role, designation, and reporting manager.",
+        )
+
     clean_email = emp_data.email.strip().lower()
-    if session.exec(select(Employee).where(Employee.employee_code == emp_data.employee_code)).first():
+    clean_code = emp_data.employee_code.strip().upper()
+    if session.exec(select(Employee).where(Employee.employee_code == clean_code)).first():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Employee code already in use")
 
     if session.exec(select(Employee).where(Employee.email == clean_email)).first():
@@ -69,22 +89,13 @@ def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeRespo
     if session.exec(select(User).where(User.email == clean_email)).first():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A user account with this email already exists")
 
-    if not session.get(Department, emp_data.department_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department does not exist")
-
-    if not session.get(Designation, emp_data.designation_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Designation does not exist")
-
-    allowed_roles = ["Employee", "Manager", "HR", "Admin", "Leadership"]
-    user_role = emp_data.role if emp_data.role in allowed_roles else "Employee"
-    leadership_title = emp_data.leadership_title if user_role == "Leadership" else None
-
     new_user = User(
         name=f"{emp_data.firstname.strip()} {emp_data.lastname.strip()}".strip(),
         email=clean_email,
         hashed_password=hash_password(emp_data.password),
-        role=user_role,
-        leadership_title=leadership_title,
+        role="Employee",
+        leadership_title=None,
+        must_change_password=True,
         is_active=True,
     )
     session.add(new_user)
@@ -98,7 +109,7 @@ def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeRespo
             shift_id = gs.id
 
     new_emp = Employee(
-        employee_code=emp_data.employee_code.strip().upper(),
+        employee_code=clean_code,
         user_id=new_user.id,
         firstname=emp_data.firstname.strip(),
         lastname=emp_data.lastname.strip(),
@@ -106,9 +117,9 @@ def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeRespo
         phone=emp_data.phone,
         date_of_birth=emp_data.date_of_birth,
         joining_date=emp_data.joining_date,
-        department_id=emp_data.department_id,
-        designation_id=emp_data.designation_id,
-        manager_id=emp_data.manager_id,
+        department_id=None,
+        designation_id=None,
+        manager_id=None,
         shift_id=shift_id,
         employee_status=emp_data.employee_status,
     )
@@ -187,17 +198,128 @@ def get_employee_by_user_id(session: Session, user_id: int) -> Employee:
     return emp
 
 
-def update_employee(session: Session, employee_id: int, emp_data: EmployeeUpdate) -> EmployeeResponse:
+ALLOWED_ROLES = {"Employee", "Manager", "HR", "Admin", "Leadership"}
+HR_ASSIGNMENT_FIELDS = {"role", "leadership_title", "department_id", "designation_id", "manager_id"}
+
+
+def assign_employee_by_hr(session: Session, employee_id: int, assign_data: EmployeeHRAssignment) -> EmployeeResponse:
+    """HR-only assignment of role, leadership title, department, designation, and reporting manager."""
     emp = session.get(Employee, employee_id)
     if not emp:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Employee not found")
-    update_dict = emp_data.model_dump(exclude_unset=True)
-    for key, value in update_dict.items():
-        setattr(emp, key, value)
+
+    fields_set = set(assign_data.model_fields_set)
+
+    if "department_id" in fields_set:
+        if assign_data.department_id is not None and not session.get(Department, assign_data.department_id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Department does not exist")
+        emp.department_id = assign_data.department_id
+
+    if "designation_id" in fields_set:
+        if assign_data.designation_id is None:
+            emp.designation_id = None
+        else:
+            desig = session.get(Designation, assign_data.designation_id)
+            if not desig:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Designation does not exist")
+            if "department_id" in fields_set and assign_data.department_id is not None:
+                if desig.department_id is not None and desig.department_id != assign_data.department_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Selected designation does not belong to the selected department",
+                    )
+            elif desig.department_id is not None:
+                emp.department_id = desig.department_id
+            emp.designation_id = assign_data.designation_id
+
+    if "manager_id" in fields_set:
+        if assign_data.manager_id is not None:
+            if assign_data.manager_id == emp.id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Employee cannot be their own reporting manager",
+                )
+            if not session.get(Employee, assign_data.manager_id):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reporting manager not found")
+        emp.manager_id = assign_data.manager_id
+
+    if "role" in fields_set or "leadership_title" in fields_set:
+        user = session.get(User, emp.user_id) if emp.user_id else None
+        if not user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Linked user account not found")
+        if "role" in fields_set and assign_data.role is not None:
+            if assign_data.role not in ALLOWED_ROLES:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid role. Allowed: {', '.join(sorted(ALLOWED_ROLES))}",
+                )
+            user.role = assign_data.role
+        if user.role == "Leadership":
+            if "leadership_title" in fields_set:
+                user.leadership_title = assign_data.leadership_title
+            elif not user.leadership_title:
+                user.leadership_title = "Director"
+        else:
+            user.leadership_title = None
+        session.add(user)
+
     session.add(emp)
     session.commit()
     session.refresh(emp)
     return format_employee(session, emp)
+
+
+def update_employee(
+    session: Session,
+    employee_id: int,
+    emp_data: EmployeeUpdate,
+    current_user: User,
+) -> EmployeeResponse:
+    emp = session.get(Employee, employee_id)
+    if not emp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Employee not found")
+
+    fields_set = set(emp_data.model_fields_set)
+    hr_touched = fields_set & HR_ASSIGNMENT_FIELDS
+    admin_touched = fields_set - HR_ASSIGNMENT_FIELDS
+
+    if current_user.role == "Admin":
+        if hr_touched:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only HR can assign or update role, designation, department, or reporting manager.",
+            )
+        update_dict = emp_data.model_dump(exclude_unset=True)
+        for key, value in update_dict.items():
+            if key == "email" and value:
+                value = value.strip().lower()
+            setattr(emp, key, value)
+        if emp.user_id and ({"firstname", "lastname", "email"} & fields_set):
+            user = session.get(User, emp.user_id)
+            if user:
+                user.name = f"{emp.firstname} {emp.lastname}".strip()
+                user.email = emp.email
+                session.add(user)
+        session.add(emp)
+        session.commit()
+        session.refresh(emp)
+        return format_employee(session, emp)
+
+    if current_user.role == "HR":
+        if admin_touched:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="HR can only assign role, designation, department, and reporting manager.",
+            )
+        assign_payload = EmployeeHRAssignment(
+            **{k: getattr(emp_data, k) for k in hr_touched}
+        )
+        return assign_employee_by_hr(session, employee_id, assign_payload)
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Operation not permitted.",
+    )
 
 
 def _delete_local_avatar(pic_url: Optional[str]) -> None:
@@ -299,6 +421,7 @@ def search_company_directory(session: Session, q: Optional[str] = None) -> list[
 def delete_employee(session: Session, employee_id: int, current_user: User) -> dict:
     """Admin-only deletion of an employee and their login account + dependent records."""
     from models.attendance import Attendance
+    from models.helpdesk import HelpDeskTicket
     from models.leave_approval import LeaveApproval
     from models.leave_request import LeaveRequest
     from models.notification import Notification
@@ -333,7 +456,7 @@ def delete_employee(session: Session, employee_id: int, current_user: User) -> d
         for la in session.exec(select(LeaveApproval).where(LeaveApproval.approver_user_id == emp.user_id)).all():
             session.delete(la)
 
-    for model in (Attendance, LeaveRequest, WFHRequest, RegularisationRequest, OvertimeRequest):
+    for model in (Attendance, LeaveRequest, WFHRequest, RegularisationRequest, OvertimeRequest, HelpDeskTicket):
         for row in session.exec(select(model).where(model.employee_id == emp.id)).all():
             session.delete(row)
 

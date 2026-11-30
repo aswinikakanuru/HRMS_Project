@@ -6,9 +6,16 @@ from database import get_session
 from dependencies.auth import get_current_employee, get_current_user, require_roles
 from models.employee import Employee
 from models.user import User
-from schemas.employee import EmployeeCreate, EmployeeDirectoryItem, EmployeeResponse, EmployeeUpdate
+from schemas.employee import (
+    EmployeeCreate,
+    EmployeeDirectoryItem,
+    EmployeeHRAssignment,
+    EmployeeResponse,
+    EmployeeUpdate,
+)
 from services.approval_service import get_visible_employee_ids
 from services.employee_service import (
+    assign_employee_by_hr,
     create_employee as create_employee_service,
     delete_employee as delete_employee_service,
     format_employee,
@@ -119,9 +126,22 @@ def update_employee(
     employee_id: int,
     emp_data: EmployeeUpdate,
     session: Session = Depends(get_session),
-    _: User = Depends(require_roles(["Admin"])),
+    current_user: User = Depends(require_roles(["Admin", "HR"])),
 ):
-    return update_employee_service(session, employee_id, emp_data)
+    """Admin updates basic profile fields; HR assigns role, designation, department, and reporting manager."""
+    return update_employee_service(session, employee_id, emp_data, current_user)
+
+
+@router.patch("/{employee_id}/assign", response_model=EmployeeResponse)
+@router.put("/{employee_id}/assign", response_model=EmployeeResponse)
+def assign_employee_hr(
+    employee_id: int,
+    assign_data: EmployeeHRAssignment,
+    session: Session = Depends(get_session),
+    _: User = Depends(require_roles(["HR"])),
+):
+    """Only HR can assign or update employee role, designation, department, and reporting manager."""
+    return assign_employee_by_hr(session, employee_id, assign_data)
 
 
 @router.delete("/{employee_id}")

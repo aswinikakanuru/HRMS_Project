@@ -1,4 +1,5 @@
 from datetime import datetime, date, timedelta, timezone
+from fastapi import HTTPException, status
 from sqlmodel import Session, select
 import bcrypt
 from jose import jwt
@@ -43,36 +44,26 @@ def register_user(session: Session, user_data: UserCreate):
     if existing_user:
         raise ValueError("Email already registered")
 
+    if (user_data.role is not None and user_data.role != "Employee") or user_data.leadership_title is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only HR can assign employee roles.",
+        )
+
     hashed = hash_password(user_data.password)
-    allowed_roles = ["Employee", "Manager", "HR", "Admin", "Leadership"]
-    user_role = user_data.role if user_data.role in allowed_roles else "Employee"
-    leadership_title = user_data.leadership_title if user_role == "Leadership" else None
 
     new_user = User(
         name=user_data.name.strip(),
         email=clean_email,
         hashed_password=hashed,
-        role=user_role,
-        leadership_title=leadership_title,
+        role="Employee",
+        leadership_title=None,
+        must_change_password=True,
         is_active=True
     )
     session.add(new_user)
     session.commit()
     session.refresh(new_user)
-
-    dept = session.exec(select(Department)).first()
-    if not dept:
-        dept = Department(name="Engineering", description="Engineering Department")
-        session.add(dept)
-        session.commit()
-        session.refresh(dept)
-
-    desig = session.exec(select(Designation)).first()
-    if not desig:
-        desig = Designation(title="Software Engineer", department_id=dept.id, description="Staff Role")
-        session.add(desig)
-        session.commit()
-        session.refresh(desig)
 
     gs = session.exec(select(Shift).where(Shift.code == "GS")).first()
 
@@ -87,8 +78,9 @@ def register_user(session: Session, user_data: UserCreate):
         lastname=lastname,
         email=new_user.email,
         joining_date=date.today(),
-        department_id=dept.id,
-        designation_id=desig.id,
+        department_id=None,
+        designation_id=None,
+        manager_id=None,
         shift_id=gs.id if gs else None,
         employee_status="active"
     )
@@ -97,6 +89,25 @@ def register_user(session: Session, user_data: UserCreate):
     session.refresh(emp)
 
     return new_user
+
+
+def change_user_password(session: Session, user: User, current_password: str, new_password: str) -> User:
+    if not verify_password(current_password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect",
+        )
+    if verify_password(new_password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current one-time password",
+        )
+    user.hashed_password = hash_password(new_password)
+    user.must_change_password = False
+    session.add(user)
+    session.commit()
+    session.refresh(user)
+    return user
 
 
 def login_user(session: Session, email: str, password: str):
@@ -151,4 +162,8 @@ def login_user(session: Session, email: str, password: str):
             session.commit()
 
     access_token = create_access_token(data={"sub": str(user.id)})
-    return TokenResponse(access_token=access_token, token_type="bearer")
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        must_change_password=bool(user.must_change_password),
+    )

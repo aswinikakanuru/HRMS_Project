@@ -71,6 +71,18 @@ function formatTime12(hhmm) {
   return `${h}:${mStr} ${ampm}`;
 }
 
+function formatClockTime12(dt) {
+  if (!dt) return '—';
+  return new Date(dt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
+function formatPunctualityLabel(isLate, lateMinutes) {
+  if (!isLate || !lateMinutes || lateMinutes <= 0) return 'On Time';
+  const hrs = Math.floor(lateMinutes / 60);
+  const mins = lateMinutes % 60;
+  return `${hrs}:${String(mins).padStart(2, '0')} min late`;
+}
+
 function formatBetweenDuration(checkIn, checkOut, fallbackHours = 0) {
   if (checkIn && checkOut) {
     const diffMs = Math.max(0, new Date(checkOut) - new Date(checkIn));
@@ -89,9 +101,7 @@ function formatBetweenDuration(checkIn, checkOut, fallbackHours = 0) {
 }
 
 function formatStatusLabel(st) {
-  if (st === 'pending_manager') return 'Pending Manager (Tier 1)';
-  if (st === 'pending_hr') return 'Pending HR (Tier 2)';
-  if (st === 'pending_leadership') return 'Pending Director / CEO';
+  if (st === 'pending_manager' || st === 'pending_hr' || st === 'pending_leadership' || st === 'pending') return 'Pending';
   if (st === 'approved') return 'Approved';
   if (st === 'rejected') return 'Rejected';
   return st;
@@ -100,8 +110,6 @@ function formatStatusLabel(st) {
 function statusPillClass(st) {
   if (st === 'approved') return 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
   if (st === 'rejected') return 'bg-rose-50 text-rose-700 ring-1 ring-rose-200';
-  if (st === 'pending_hr') return 'bg-sky-50 text-sky-700 ring-1 ring-sky-200';
-  if (st === 'pending_leadership') return 'bg-violet-50 text-violet-700 ring-1 ring-violet-200';
   return 'bg-amber-50 text-amber-700 ring-1 ring-amber-200';
 }
 
@@ -205,6 +213,132 @@ function ProfilePicModal({ employee, user, onClose, onSaved, showToast }) {
   );
 }
 
+function ChangePasswordModal({ onClose, showToast }) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (newPassword.length < 6) return showToast('New password must be at least 6 characters', 'error');
+    if (newPassword !== confirmPassword) return showToast('New passwords do not match', 'error');
+    setSaving(true);
+    try {
+      await api('/auth/change-password', 'POST', {
+        current_password: currentPassword,
+        new_password: newPassword,
+      });
+      showToast('Private password updated successfully');
+      onClose();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+      <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-base font-bold text-slate-900">Change Private Password</h3>
+          <button onClick={onClose} className="text-slate-400 hover:text-slate-600">✕</button>
+        </div>
+        <form onSubmit={handleSubmit} className="space-y-3 text-xs">
+          <div>
+            <label className="font-semibold text-slate-700 block mb-1">Current Password</label>
+            <input type="password" required value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-700 block mb-1">New Private Password</label>
+            <input type="password" required minLength="6" value={newPassword} onChange={e => setNewPassword(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-700 block mb-1">Confirm New Password</label>
+            <input type="password" required minLength="6" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={onClose} className="px-4 py-2 text-slate-600 font-semibold">Cancel</button>
+            <button type="submit" disabled={saving} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold">
+              {saving ? 'Updating...' : 'Update Password'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function ForceChangePasswordPage({ user, token, onPasswordChanged, onLogout, showToast }) {
+  const [otpPassword, setOtpPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (newPassword.length < 6) return showToast('New password must be at least 6 characters', 'error');
+    if (newPassword !== confirmPassword) return showToast('New passwords do not match', 'error');
+    if (newPassword === otpPassword) return showToast('Choose a private password different from your one-time password', 'error');
+    setSaving(true);
+    try {
+      await api('/auth/change-password', 'POST', {
+        current_password: otpPassword,
+        new_password: newPassword,
+      });
+      const updatedUser = await api('/auth/getuser');
+      let authEmp = null;
+      try { authEmp = await api('/employees/me'); } catch {}
+      showToast('Private password set! Entering HRMS Portal...');
+      onPasswordChanged(token, updatedUser, authEmp);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center p-6 bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900">
+      <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200/80 p-8">
+        <div className="flex items-center gap-3 mb-4">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-400 to-indigo-600 text-white flex items-center justify-center font-extrabold text-sm shadow-md">OTP</div>
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-900 tracking-tight">Set Your Private Password</h2>
+            <p className="text-[11px] text-slate-500">{user?.email}</p>
+          </div>
+        </div>
+        <div className="mb-5 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+          Your account was created by Admin with a one-time password. Because passwords are private, you must set your own password before accessing the HRMS Portal.
+        </div>
+        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+          <div>
+            <label className="font-semibold text-slate-700 block mb-1.5">One-Time Password (from Admin)</label>
+            <input type="password" required value={otpPassword} onChange={e => setOtpPassword(e.target.value)} placeholder="Enter one-time password" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-700 block mb-1.5">New Private Password</label>
+            <input type="password" required minLength="6" value={newPassword} onChange={e => setNewPassword(e.target.value)} placeholder="Min 6 characters" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          </div>
+          <div>
+            <label className="font-semibold text-slate-700 block mb-1.5">Confirm New Password</label>
+            <input type="password" required minLength="6" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} placeholder="Re-enter new password" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+          </div>
+          <div className="flex items-center gap-2 pt-1">
+            <button type="button" onClick={onLogout} className="px-4 py-3 rounded-xl border border-slate-200 text-slate-600 font-semibold text-xs hover:bg-slate-50">
+              Sign Out
+            </button>
+            <button type="submit" disabled={saving} className="flex-1 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-md shadow-indigo-600/20 transition disabled:opacity-50">
+              {saving ? 'Saving...' : 'Save Private Password & Continue'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const [token, setToken] = useState(localStorage.getItem('hrms_token') || '');
   const [user, setUser] = useState(() => {
@@ -219,6 +353,7 @@ function App() {
   const [unreadNotifsCount, setUnreadNotifsCount] = useState(0);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [picModalOpen, setPicModalOpen] = useState(false);
+  const [pwModalOpen, setPwModalOpen] = useState(false);
 
   const handleEmployeeUpdate = (updatedEmp) => {
     setEmployee(updatedEmp);
@@ -237,7 +372,11 @@ function App() {
     localStorage.setItem('hrms_token', authToken);
     localStorage.setItem('hrms_user', JSON.stringify(authUser));
     localStorage.setItem('hrms_employee', JSON.stringify(authEmp));
-    showToast(`Welcome back, ${authEmp ? authEmp.firstname : authUser.name}`);
+    if (authUser?.must_change_password) {
+      showToast('Please change your one-time password to continue', 'info');
+    } else {
+      showToast(`Welcome back, ${authEmp ? authEmp.firstname : authUser.name}`);
+    }
   };
 
   const handleLogout = () => {
@@ -251,20 +390,20 @@ function App() {
   };
 
   const fetchNotificationCount = useCallback(async () => {
-    if (!token) return;
+    if (!token || user?.must_change_password) return;
     try {
       const data = await api('/notifications/');
       setUnreadNotifsCount(data.filter(n => !n.is_read).length);
     } catch {}
-  }, [token]);
+  }, [token, user]);
 
   useEffect(() => {
-    if (token) {
+    if (token && !user?.must_change_password) {
       fetchNotificationCount();
       const interval = setInterval(fetchNotificationCount, 15000);
       return () => clearInterval(interval);
     }
-  }, [token, fetchNotificationCount]);
+  }, [token, user, fetchNotificationCount]);
 
   if (!token) {
     return (
@@ -281,7 +420,29 @@ function App() {
     );
   }
 
+  if (user?.must_change_password) {
+    return (
+      <>
+        {toast && (
+          <div className={`fixed bottom-5 right-5 z-[100] px-4 py-3 rounded-xl shadow-xl text-white text-xs font-semibold flex items-center gap-2 ${
+            toast.type === 'error' ? 'bg-rose-600' : toast.type === 'info' ? 'bg-slate-800' : 'bg-emerald-600'
+          }`}>
+            <span>{toast.message}</span>
+          </div>
+        )}
+        <ForceChangePasswordPage
+          user={user}
+          token={token}
+          onPasswordChanged={handleLoginSuccess}
+          onLogout={handleLogout}
+          showToast={showToast}
+        />
+      </>
+    );
+  }
+
   const isAdminOnly = user && user.role === 'Admin';
+  const isHROnly = user && user.role === 'HR';
   const isAdminOrHR = user && ['Admin', 'HR', 'Leadership'].includes(user.role);
   const isApprover = user && ['Leadership', 'Admin', 'Manager', 'HR'].includes(user.role);
 
@@ -291,6 +452,7 @@ function App() {
     { id: 'leaves', label: 'Leaves', icon: 'M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z' },
     { id: 'wfh', label: 'Work From Home', icon: 'M3 12l9-9 9 9M4 10v10a1 1 0 001 1h14a1 1 0 001-1V10' },
     { id: 'employees', label: 'My Team', icon: 'M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z' },
+    { id: 'helpdesk', label: 'Help Desk', icon: 'M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z' },
     { id: 'holidays', label: 'Holidays', icon: 'M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z' },
     { id: 'notifications', label: 'Inbox', badge: unreadNotifsCount, icon: 'M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9' },
   ];
@@ -354,6 +516,9 @@ function App() {
               <div className="text-[10px] text-indigo-300 truncate">{roleBadge}</div>
             </div>
           </button>
+          <button onClick={() => setPwModalOpen(true)} className="w-full py-2 mb-2 rounded-xl bg-white/10 hover:bg-indigo-500/70 text-white text-xs font-semibold transition">
+            Change Password
+          </button>
           <button onClick={handleLogout} className="w-full py-2 rounded-xl bg-white/10 hover:bg-rose-500/80 text-white text-xs font-semibold transition">
             Sign Out
           </button>
@@ -388,7 +553,8 @@ function App() {
           {activeTab === 'attendance' && <AttendanceTab user={user} employee={employee} isApprover={isApprover} showToast={showToast} />}
           {activeTab === 'leaves' && <LeavesTab employee={employee} isManager={isApprover} showToast={showToast} />}
           {activeTab === 'wfh' && <WFHTab employee={employee} isManager={isApprover} showToast={showToast} />}
-          {activeTab === 'employees' && <EmployeesTab user={user} isAdminOnly={isAdminOnly} showToast={showToast} />}
+          {activeTab === 'employees' && <EmployeesTab user={user} isAdminOnly={isAdminOnly} isHROnly={isHROnly} showToast={showToast} />}
+          {activeTab === 'helpdesk' && <HelpDeskTab user={user} employee={employee} showToast={showToast} />}
           {activeTab === 'holidays' && <HolidaysTab isAdminOrHR={isAdminOrHR} showToast={showToast} />}
           {activeTab === 'notifications' && <NotificationsTab onUpdate={fetchNotificationCount} showToast={showToast} />}
         </main>
@@ -400,6 +566,13 @@ function App() {
           user={user}
           onClose={() => setPicModalOpen(false)}
           onSaved={handleEmployeeUpdate}
+          showToast={showToast}
+        />
+      )}
+
+      {pwModalOpen && (
+        <ChangePasswordModal
+          onClose={() => setPwModalOpen(false)}
           showToast={showToast}
         />
       )}
@@ -422,7 +595,9 @@ function LoginPage({ onLoginSuccess, showToast }) {
       localStorage.setItem('hrms_token', res.access_token);
       const authUser = await api('/auth/getuser');
       let authEmp = null;
-      try { authEmp = await api('/employees/me'); } catch {}
+      if (!authUser?.must_change_password) {
+        try { authEmp = await api('/employees/me'); } catch {}
+      }
       onLoginSuccess(res.access_token, authUser, authEmp);
     } catch (err) {
       showToast(err.message, 'error');
@@ -469,7 +644,9 @@ function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal 
   const [selectedPerson, setSelectedPerson] = useState(null);
   const [loading, setLoading] = useState(true);
   const [clockLoading, setClockLoading] = useState(false);
-  const [liveDuration, setLiveDuration] = useState('');
+  const [clockTime12, setClockTime12] = useState(() =>
+    new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
+  );
 
   const handleDirSearch = async (val) => {
     setDirQuery(val);
@@ -512,21 +689,15 @@ function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal 
   const checkOutTime = att?.check_out;
 
   useEffect(() => {
-    if (!isClockedIn || checkOutTime) {
-      setLiveDuration('');
-      return;
-    }
-    const updateTimer = () => {
-      const diffMs = Math.max(0, new Date() - new Date(checkInTime));
-      const hrs = Math.floor(diffMs / 3600000);
-      const mins = Math.floor((diffMs % 3600000) / 60000);
-      const secs = Math.floor((diffMs % 60000) / 1000);
-      setLiveDuration(`${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`);
+    const updateClock = () => {
+      setClockTime12(
+        new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
+      );
     };
-    updateTimer();
-    const id = setInterval(updateTimer, 1000);
+    updateClock();
+    const id = setInterval(updateClock, 1000);
     return () => clearInterval(id);
-  }, [isClockedIn, checkInTime, checkOutTime]);
+  }, []);
 
   const handleClockAction = async (action) => {
     setClockLoading(true);
@@ -654,7 +825,7 @@ function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal 
               {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
             </div>
             <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-              Good day, {summary?.employee_name || user?.name}
+              Welcome {summary?.employee_name || user?.name}!
             </h2>
           </div>
         </div>
@@ -662,22 +833,15 @@ function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal 
         <div className="bg-white/15 backdrop-blur-md rounded-2xl p-4 sm:p-5 border border-white/20 flex items-center justify-between gap-5 min-w-[300px]">
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-[11px] uppercase tracking-wider text-indigo-100 font-semibold">Today's Log (IST)</span>
+              <span className="text-[11px] uppercase tracking-wider text-indigo-100 font-semibold">Today's Log</span>
               <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isClockedIn ? 'bg-emerald-400/90 text-slate-900' : 'bg-white/20 text-white'}`}>
                 {todayStatus}
               </span>
             </div>
-            <div className="text-lg font-bold mt-1">
-              {isClockedIn
-                ? (checkOutTime ? formatBetweenDuration(checkInTime, checkOutTime, att?.work_hours) : liveDuration || 'Active')
-                : 'Not Clocked In'}
+            <div className="text-[11px] text-indigo-100/80 mt-1.5">Clock Time</div>
+            <div className="text-lg font-bold tracking-tight">
+              {clockTime12}
             </div>
-            {isClockedIn && (
-              <div className="text-[11px] text-indigo-100 mt-0.5">
-                In: {new Date(checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                {checkOutTime ? ` · Out: ${new Date(checkOutTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
-              </div>
-            )}
           </div>
 
           <div className="flex flex-col items-end gap-1.5">
@@ -827,7 +991,7 @@ function AttendanceTab({ user, employee, isApprover, showToast }) {
   const [history, setHistory] = useState([]);
   const [teamAttendance, setTeamAttendance] = useState([]);
   const [todayAtt, setTodayAtt] = useState(null);
-  const [shiftInfo, setShiftInfo] = useState({ start_time: '09:00', end_time: '18:00' });
+  const [shiftInfo, setShiftInfo] = useState({ start_time: '09:30', end_time: '18:00' });
   const [clockLoading, setClockLoading] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -901,21 +1065,32 @@ function AttendanceTab({ user, employee, isApprover, showToast }) {
                   <th className="px-5 py-3.5">Clock In</th>
                   <th className="px-5 py-3.5">Clock Out</th>
                   <th className="px-5 py-3.5">Total Hours (In → Out)</th>
+                  <th className="px-5 py-3.5">Punctuality</th>
                   <th className="px-5 py-3.5">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {history.length === 0 ? (
-                  <tr><td colSpan="6" className="text-center py-10 text-slate-400">No attendance logs yet.</td></tr>
+                  <tr><td colSpan="7" className="text-center py-10 text-slate-400">No attendance logs yet.</td></tr>
                 ) : history.map(rec => {
                   const st = rec.check_in ? 'Present' : 'Absent';
+                  const puncLabel = rec.check_in ? formatPunctualityLabel(rec.is_late, rec.late_minutes) : '—';
                   return (
                     <tr key={rec.id} className="hover:bg-slate-50/70">
                       <td className="px-5 py-3.5 font-semibold text-slate-900">{rec.attendance_date}</td>
                       <td className="px-5 py-3.5 text-slate-500">{formatTime12(shiftInfo.start_time)} – {formatTime12(shiftInfo.end_time)}</td>
-                      <td className="px-5 py-3.5 font-mono">{rec.check_in ? new Date(rec.check_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}</td>
-                      <td className="px-5 py-3.5 font-mono">{rec.check_out ? new Date(rec.check_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}</td>
+                      <td className="px-5 py-3.5 font-mono">{formatClockTime12(rec.check_in)}</td>
+                      <td className="px-5 py-3.5 font-mono">{formatClockTime12(rec.check_out)}</td>
                       <td className="px-5 py-3.5 font-semibold text-slate-900">{formatBetweenDuration(rec.check_in, rec.check_out, rec.work_hours)}</td>
+                      <td className="px-5 py-3.5">
+                        {rec.check_in ? (
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                            !rec.is_late || rec.late_minutes <= 0
+                              ? 'bg-teal-50 text-teal-700 ring-1 ring-teal-200'
+                              : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
+                          }`}>{puncLabel}</span>
+                        ) : '—'}
+                      </td>
                       <td className="px-5 py-3.5">
                         <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                           st === 'Present' ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
@@ -939,19 +1114,31 @@ function AttendanceTab({ user, employee, isApprover, showToast }) {
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 uppercase text-slate-400 font-semibold border-b border-slate-100">
-                <tr><th className="px-5 py-3">Employee</th><th className="px-5 py-3">Department</th><th className="px-5 py-3">Date</th><th className="px-5 py-3">Total Hours</th><th className="px-5 py-3">Status</th></tr>
+                <tr><th className="px-5 py-3">Employee</th><th className="px-5 py-3">Department</th><th className="px-5 py-3">Date</th><th className="px-5 py-3">Clock In</th><th className="px-5 py-3">Clock Out</th><th className="px-5 py-3">Total Hours</th><th className="px-5 py-3">Punctuality</th><th className="px-5 py-3">Status</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {teamAttendance.length === 0 ? (
-                  <tr><td colSpan="5" className="text-center py-8 text-slate-400">No team records found.</td></tr>
+                  <tr><td colSpan="8" className="text-center py-8 text-slate-400">No team records found.</td></tr>
                 ) : teamAttendance.map(t => {
                   const st = t.check_in ? 'Present' : 'Absent';
+                  const puncLabel = t.check_in ? formatPunctualityLabel(t.is_late, t.late_minutes) : '—';
                   return (
                     <tr key={t.id}>
                       <td className="px-5 py-3 font-semibold text-slate-900">{t.employee_name} <span className="text-slate-400 font-mono">({t.employee_code})</span></td>
                       <td className="px-5 py-3">{t.department_name}</td>
                       <td className="px-5 py-3">{t.attendance_date}</td>
+                      <td className="px-5 py-3 font-mono">{formatClockTime12(t.check_in)}</td>
+                      <td className="px-5 py-3 font-mono">{formatClockTime12(t.check_out)}</td>
                       <td className="px-5 py-3 font-semibold">{formatBetweenDuration(t.check_in, t.check_out, t.work_hours)}</td>
+                      <td className="px-5 py-3">
+                        {t.check_in ? (
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                            !t.is_late || t.late_minutes <= 0
+                              ? 'bg-teal-50 text-teal-700 ring-1 ring-teal-200'
+                              : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
+                          }`}>{puncLabel}</span>
+                        ) : '—'}
+                      </td>
                       <td className="px-5 py-3"><span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${st === 'Present' ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'}`}>{st}</span></td>
                     </tr>
                   );
@@ -1065,11 +1252,11 @@ function LeavesTab({ employee, isManager, showToast }) {
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs text-slate-700">
             <thead className="bg-slate-50 uppercase text-slate-400 font-semibold border-b border-slate-100">
-              <tr><th className="px-6 py-3">Applied</th><th className="px-6 py-3">Type</th><th className="px-6 py-3">Dates</th><th className="px-6 py-3">Reason</th><th className="px-6 py-3">Status</th><th className="px-6 py-3">Approval Trail</th></tr>
+              <tr><th className="px-6 py-3">Applied</th><th className="px-6 py-3">Type</th><th className="px-6 py-3">Dates</th><th className="px-6 py-3">Reason</th><th className="px-6 py-3">Status</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {myLeaves.length === 0 ? (
-                <tr><td colSpan="6" className="text-center py-8 text-slate-400">No leave requests yet.</td></tr>
+                <tr><td colSpan="5" className="text-center py-8 text-slate-400">No leave requests yet.</td></tr>
               ) : myLeaves.map(l => (
                 <tr key={l.id}>
                   <td className="px-6 py-3">{l.applied_at ? new Date(l.applied_at).toLocaleDateString() : '—'}</td>
@@ -1077,11 +1264,6 @@ function LeavesTab({ employee, isManager, showToast }) {
                   <td className="px-6 py-3 font-semibold text-slate-900">{l.start_date} → {l.end_date}</td>
                   <td className="px-6 py-3">{l.reason}</td>
                   <td className="px-6 py-3"><span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${statusPillClass(l.status)}`}>{formatStatusLabel(l.status)}</span></td>
-                  <td className="px-6 py-3 text-[11px] text-slate-500">
-                    {l.manager_status !== 'skipped' && <span>Mgr: {l.manager_status} </span>}
-                    {l.hr_status !== 'skipped' && <span>· HR: {l.hr_status} </span>}
-                    {l.leadership_status !== 'skipped' && <span>· Leadership: {l.leadership_status}</span>}
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -1226,8 +1408,8 @@ function WFHTab({ employee, isManager, showToast }) {
   );
 }
 
-// 6. TEAM DIRECTORY & ADMIN-ONLY EMPLOYEE ONBOARDING (With Login Email + Password)
-function EmployeesTab({ user, isAdminOnly, showToast }) {
+// 6. TEAM DIRECTORY, ADMIN-ONLY EMPLOYEE CREATION (Email + OTP), & HR-ONLY ASSIGNMENT (Role / Designation / Manager)
+function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
   const [employees, setEmployees] = useState([]);
   const [allEmployees, setAllEmployees] = useState([]);
   const [departments, setDepartments] = useState([]);
@@ -1242,12 +1424,14 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
   const [lname, setLname] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState('Employee');
-  const [leadershipTitle, setLeadershipTitle] = useState('Director');
-  const [deptId, setDeptId] = useState('');
-  const [desigId, setDesigId] = useState('');
-  const [mgrId, setMgrId] = useState('');
   const [joiningDate, setJoiningDate] = useState(new Date().toISOString().slice(0, 10));
+
+  const [assignEmp, setAssignEmp] = useState(null);
+  const [assignRole, setAssignRole] = useState('Employee');
+  const [assignLeadershipTitle, setAssignLeadershipTitle] = useState('Director');
+  const [assignDeptId, setAssignDeptId] = useState('');
+  const [assignDesigId, setAssignDesigId] = useState('');
+  const [assignMgrId, setAssignMgrId] = useState('');
 
   const isGlobal = user && (['Admin', 'HR'].includes(user.role) || (user.role === 'Leadership' && (user.leadership_title || '').toLowerCase().includes('ceo')));
 
@@ -1260,29 +1444,20 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
       const [emps, depts, desigs] = await Promise.all([api(url), api('/departments/'), api('/designations/')]);
       setEmployees(emps);
       if (!search && !dId && !mId) setAllEmployees(emps);
-      else if (isAdminOnly) api('/employees/?scope=auto').then(setAllEmployees).catch(() => {});
+      else if (isAdminOnly || isHROnly) api('/employees/?scope=auto').then(setAllEmployees).catch(() => {});
       setDepartments(depts);
       setDesignations(desigs);
-      const activeDeptId = deptId || (depts.length > 0 ? String(depts[0].id) : '');
-      if (depts.length > 0 && !deptId) setDeptId(activeDeptId);
-      if (desigs.length > 0 && !desigId) {
-        const firstMatch = desigs.find(g => !activeDeptId || !g.department_id || String(g.department_id) === activeDeptId) || desigs[0];
-        if (firstMatch) setDesigId(String(firstMatch.id));
-      }
     } catch {}
-  }, [q, deptFilter, mgrFilter, deptId, desigId, isAdminOnly]);
-
-  const handleDeptChange = (newDeptId) => {
-    setDeptId(newDeptId);
-    const matching = designations.filter(g => !g.department_id || String(g.department_id) === String(newDeptId));
-    if (matching.length > 0) setDesigId(String(matching[0].id));
-  };
-
-  const filteredDesignations = designations.filter(
-    g => !deptId || !g.department_id || String(g.department_id) === String(deptId)
-  );
+  }, [q, deptFilter, mgrFilter, isAdminOnly, isHROnly]);
 
   useEffect(() => { loadDirectory(); }, []);
+
+  const generateOtp = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    let out = 'Otp@';
+    for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
+    setPassword(out);
+  };
 
   const handleOnboard = async (e) => {
     e.preventDefault();
@@ -1293,16 +1468,55 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
         lastname: lname,
         email,
         password,
-        role,
-        leadership_title: role === 'Leadership' ? leadershipTitle : null,
-        department_id: parseInt(deptId),
-        designation_id: parseInt(desigId),
-        manager_id: mgrId ? parseInt(mgrId) : null,
         joining_date: joiningDate,
       });
-      showToast(`Added ${fname} ${lname} (${email}). They can now log in!`);
+      showToast(`Created ${fname} ${lname} (${email}) with one-time password. User must change password on first login; HR can assign role, designation & manager.`);
       setModalOpen(false);
       setCode(''); setFname(''); setLname(''); setEmail(''); setPassword('');
+      loadDirectory(q, deptFilter, mgrFilter);
+    } catch (err) { showToast(err.message, 'error'); }
+  };
+
+  const openAssignModal = (emp) => {
+    const fallbackDept = emp.department_id
+      ? String(emp.department_id)
+      : (departments.length > 0 ? String(departments[0].id) : '');
+    const matchingDesigs = designations.filter(g => !fallbackDept || !g.department_id || String(g.department_id) === fallbackDept);
+    const fallbackDesig = emp.designation_id
+      ? String(emp.designation_id)
+      : (matchingDesigs.length > 0 ? String(matchingDesigs[0].id) : '');
+    setAssignEmp(emp);
+    setAssignRole(emp.role || 'Employee');
+    setAssignLeadershipTitle(emp.leadership_title || 'Director');
+    setAssignDeptId(fallbackDept);
+    setAssignDesigId(fallbackDesig);
+    setAssignMgrId(emp.manager_id ? String(emp.manager_id) : '');
+  };
+
+  const handleAssignDeptChange = (newDeptId) => {
+    setAssignDeptId(newDeptId);
+    const matching = designations.filter(g => !g.department_id || String(g.department_id) === String(newDeptId));
+    if (matching.length > 0) setAssignDesigId(String(matching[0].id));
+    else setAssignDesigId('');
+  };
+
+  const filteredAssignDesignations = designations.filter(
+    g => !assignDeptId || !g.department_id || String(g.department_id) === String(assignDeptId)
+  );
+
+  const handleSaveAssignment = async (e) => {
+    e.preventDefault();
+    if (!assignEmp) return;
+    try {
+      await api(`/employees/${assignEmp.id}/assign`, 'PATCH', {
+        role: assignRole,
+        leadership_title: assignRole === 'Leadership' ? assignLeadershipTitle : null,
+        department_id: assignDeptId ? parseInt(assignDeptId, 10) : null,
+        designation_id: assignDesigId ? parseInt(assignDesigId, 10) : null,
+        manager_id: assignMgrId ? parseInt(assignMgrId, 10) : null,
+      });
+      showToast(`Assigned role, designation & manager for ${assignEmp.firstname} ${assignEmp.lastname}`);
+      setAssignEmp(null);
       loadDirectory(q, deptFilter, mgrFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
@@ -1318,7 +1532,7 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
 
   const handleUpdateManager = async (empId, managerId) => {
     try {
-      await api(`/employees/${empId}`, 'PUT', { manager_id: managerId ? parseInt(managerId) : null });
+      await api(`/employees/${empId}/assign`, 'PATCH', { manager_id: managerId ? parseInt(managerId, 10) : null });
       showToast('Reporting manager updated');
       loadDirectory(q, deptFilter, mgrFilter);
     } catch (err) { showToast(err.message, 'error'); }
@@ -1332,11 +1546,6 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
       <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900">Team Directory</h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            {user?.role === 'Manager' ? 'Showing only your assigned direct reports' :
-             user?.role === 'Employee' ? 'Showing your assigned team members' :
-             'Search across employees, departments, and reporting managers'}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1381,14 +1590,19 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
                   <span className="font-bold text-sm text-slate-900 truncate">{emp.firstname} {emp.lastname}</span>
                   <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-slate-100 text-slate-700">{emp.leadership_title || emp.role}</span>
                 </div>
-                <div className="text-xs text-indigo-600 font-medium mt-0.5">{emp.designation_title || 'Team Member'}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">{emp.department_name || 'Department'} · {emp.employee_code}</div>
+                <div className="text-xs text-indigo-600 font-medium mt-0.5">{emp.designation_title || 'Unassigned Designation'}</div>
+                <div className="text-[11px] text-slate-400 mt-0.5">{emp.department_name || 'Unassigned Dept'} · {emp.employee_code}</div>
+                {emp.must_change_password && (
+                  <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-700 ring-1 ring-amber-200">
+                    One-Time Password Pending
+                  </span>
+                )}
               </div>
             </div>
             <div className="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-600 space-y-1.5">
               <div className="flex justify-between items-center gap-2">
                 <span>Reporting Manager</span>
-                {isAdminOnly ? (
+                {isHROnly ? (
                   <select
                     value={emp.manager_id || ''}
                     onChange={e => handleUpdateManager(emp.id, e.target.value)}
@@ -1400,19 +1614,30 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
                     ))}
                   </select>
                 ) : (
-                  <strong className="text-slate-800">{emp.manager_name || 'Executive'}</strong>
+                  <strong className="text-slate-800">{emp.manager_name || 'Not Assigned'}</strong>
                 )}
               </div>
               <div className="flex justify-between"><span>Email</span><span className="text-slate-500 truncate ml-2">{emp.email}</span></div>
-              {isAdminOnly && emp.user_id !== user.id && (
-                <div className="pt-2 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteEmployee(emp)}
-                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold transition"
-                  >
-                    Delete
-                  </button>
+              {(isHROnly || (isAdminOnly && emp.user_id !== user.id)) && (
+                <div className="pt-2 flex justify-end gap-2">
+                  {isHROnly && (
+                    <button
+                      type="button"
+                      onClick={() => openAssignModal(emp)}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold transition"
+                    >
+                      Assign Role & Designation
+                    </button>
+                  )}
+                  {isAdminOnly && emp.user_id !== user.id && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteEmployee(emp)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold transition"
+                    >
+                      Delete
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1420,14 +1645,14 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
         ))}
       </div>
 
-      {/* Admin-Only Add Employee & Login Credentials Modal */}
+      {/* Admin-Only Add Employee & One-Time Password Modal */}
       {modalOpen && isAdminOnly && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl my-8">
             <div className="flex justify-between items-center mb-4">
               <div>
-                <h3 className="text-base font-bold text-slate-900">Add Employee & Login Access</h3>
-                <p className="text-[11px] text-slate-400">Admin creates the employee profile and login email/password</p>
+                <h3 className="text-base font-bold text-slate-900">Add Employee & One-Time Password</h3>
+                <p className="text-[11px] text-slate-400">Admin creates the account with email and one-time password. Only HR assigns role, designation, and reporting manager.</p>
               </div>
               <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
             </div>
@@ -1442,12 +1667,39 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div><label className="font-semibold block mb-1">Login Email</label><input type="email" placeholder="user@company.com" required value={email} onChange={e => setEmail(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" /></div>
-                <div><label className="font-semibold block mb-1">Login Password</label><input type="password" minLength="6" placeholder="Min 6 chars" required value={password} onChange={e => setPassword(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" /></div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-semibold">One-Time Password</label>
+                    <button type="button" onClick={generateOtp} className="text-[11px] font-semibold text-indigo-600 hover:underline">Generate</button>
+                  </div>
+                  <input type="text" minLength="6" placeholder="Min 6 chars" required value={password} onChange={e => setPassword(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 font-mono" />
+                </div>
               </div>
+              <div className="flex justify-end gap-2 pt-3">
+                <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-slate-600 font-semibold">Cancel</button>
+                <button type="submit" className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold">Create Employee & OTP</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* HR-Only Role, Designation & Reporting Manager Assignment Modal */}
+      {assignEmp && isHROnly && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl my-8">
+            <div className="flex justify-between items-center mb-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Assign Role, Designation & Manager</h3>
+                <p className="text-[11px] text-slate-400">{assignEmp.firstname} {assignEmp.lastname} ({assignEmp.employee_code}) · HR Assignment</p>
+              </div>
+              <button onClick={() => setAssignEmp(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <form onSubmit={handleSaveAssignment} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold block mb-1">Role</label>
-                  <select value={role} onChange={e => setRole(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 font-medium">
+                  <select value={assignRole} onChange={e => setAssignRole(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 font-medium">
                     <option value="Employee">Employee</option>
                     <option value="Manager">Manager</option>
                     <option value="HR">HR</option>
@@ -1455,10 +1707,10 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
                     <option value="Leadership">Leadership</option>
                   </select>
                 </div>
-                {role === 'Leadership' ? (
+                {assignRole === 'Leadership' ? (
                   <div>
                     <label className="font-semibold block mb-1">Leadership Title</label>
-                    <select value={leadershipTitle} onChange={e => setLeadershipTitle(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 font-medium">
+                    <select value={assignLeadershipTitle} onChange={e => setAssignLeadershipTitle(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 font-medium">
                       <option value="Director">Director</option>
                       <option value="CEO">CEO</option>
                     </select>
@@ -1466,30 +1718,45 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
                 ) : (
                   <div>
                     <label className="font-semibold block mb-1">Reporting Manager</label>
-                    <select value={mgrId} onChange={e => setMgrId(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
+                    <select value={assignMgrId} onChange={e => setAssignMgrId(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
                       <option value="">None / HR Review</option>
-                      {mgrSource.map(m => <option key={m.id} value={m.id}>{m.firstname} {m.lastname} ({m.leadership_title || m.role})</option>)}
+                      {mgrSource.filter(m => m.id !== assignEmp.id).map(m => (
+                        <option key={m.id} value={m.id}>{m.firstname} {m.lastname} ({m.leadership_title || m.role})</option>
+                      ))}
                     </select>
                   </div>
                 )}
               </div>
+              {assignRole === 'Leadership' && (
+                <div>
+                  <label className="font-semibold block mb-1">Reporting Manager</label>
+                  <select value={assignMgrId} onChange={e => setAssignMgrId(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
+                    <option value="">None / HR Review</option>
+                    {mgrSource.filter(m => m.id !== assignEmp.id).map(m => (
+                      <option key={m.id} value={m.id}>{m.firstname} {m.lastname} ({m.leadership_title || m.role})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold block mb-1">Department</label>
-                  <select value={deptId} onChange={e => handleDeptChange(e.target.value)} required className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
+                  <select value={assignDeptId} onChange={e => handleAssignDeptChange(e.target.value)} required className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
+                    <option value="">Select Department</option>
                     {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
                   </select>
                 </div>
                 <div>
                   <label className="font-semibold block mb-1">Designation</label>
-                  <select value={desigId} onChange={e => setDesigId(e.target.value)} required className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
-                    {(filteredDesignations.length > 0 ? filteredDesignations : designations).map(g => <option key={g.id} value={g.id}>{g.title}</option>)}
+                  <select value={assignDesigId} onChange={e => setAssignDesigId(e.target.value)} required className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
+                    <option value="">Select Designation</option>
+                    {(filteredAssignDesignations.length > 0 ? filteredAssignDesignations : designations).map(g => <option key={g.id} value={g.id}>{g.title}</option>)}
                   </select>
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-3">
-                <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-slate-600 font-semibold">Cancel</button>
-                <button type="submit" className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold">Create Employee & Login</button>
+                <button type="button" onClick={() => setAssignEmp(null)} className="px-4 py-2 text-slate-600 font-semibold">Cancel</button>
+                <button type="submit" className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold">Save HR Assignment</button>
               </div>
             </form>
           </div>
@@ -1499,7 +1766,227 @@ function EmployeesTab({ user, isAdminOnly, showToast }) {
   );
 }
 
-// 7. HOLIDAYS & NOTIFICATIONS
+// 7. HELP DESK TAB (Keka-style Support Ticketing)
+function HelpDeskTab({ user, employee, showToast }) {
+  const [myTickets, setMyTickets] = useState([]);
+  const [allTickets, setAllTickets] = useState([]);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [category, setCategory] = useState('IT & Systems');
+  const [priority, setPriority] = useState('Medium');
+  const [subject, setSubject] = useState('');
+  const [description, setDescription] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const isSupportStaff = user && (
+    ['Admin', 'HR', 'Leadership'].includes(user.role) ||
+    (user.role === 'Manager' && (employee?.department_name || '').toLowerCase() === 'it')
+  );
+
+  const loadTickets = useCallback(async () => {
+    try {
+      setMyTickets(await api('/helpdesk/my-tickets'));
+      if (isSupportStaff) {
+        const url = statusFilter ? `/helpdesk/all?status=${encodeURIComponent(statusFilter)}` : '/helpdesk/all';
+        setAllTickets(await api(url));
+      }
+    } catch {}
+  }, [isSupportStaff, statusFilter]);
+
+  useEffect(() => { loadTickets(); }, [loadTickets]);
+
+  const handleCreate = async (e) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await api('/helpdesk/', 'POST', { category, priority, subject, description });
+      showToast('Help Desk ticket raised');
+      setModalOpen(false);
+      setSubject('');
+      setDescription('');
+      loadTickets();
+    } catch (err) { showToast(err.message, 'error'); } finally { setSubmitting(false); }
+  };
+
+  const handleStatusUpdate = async (ticketId, newStatus) => {
+    const notes = newStatus === 'resolved' || newStatus === 'closed'
+      ? (prompt('Resolution notes (optional):', '') ?? '')
+      : undefined;
+    try {
+      await api(`/helpdesk/${ticketId}`, 'PATCH', {
+        status: newStatus,
+        ...(notes !== undefined ? { resolution_notes: notes || null } : {}),
+      });
+      showToast(`Ticket marked ${newStatus.replace('_', ' ')}`);
+      loadTickets();
+    } catch (err) { showToast(err.message, 'error'); }
+  };
+
+  const ticketBadge = (st) => {
+    if (st === 'open') return 'bg-amber-50 text-amber-700 ring-1 ring-amber-200';
+    if (st === 'in_progress') return 'bg-sky-50 text-sky-700 ring-1 ring-sky-200';
+    if (st === 'resolved') return 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
+    return 'bg-slate-100 text-slate-600 ring-1 ring-slate-200';
+  };
+
+  const priorityBadge = (p) => {
+    if (p === 'Urgent') return 'bg-rose-50 text-rose-700';
+    if (p === 'High') return 'bg-orange-50 text-orange-700';
+    if (p === 'Medium') return 'bg-indigo-50 text-indigo-700';
+    return 'bg-slate-100 text-slate-600';
+  };
+
+  const countSource = isSupportStaff ? allTickets : myTickets;
+  const openCount = countSource.filter(t => t.status === 'open').length;
+  const progCount = countSource.filter(t => t.status === 'in_progress').length;
+  const resCount = countSource.filter(t => t.status === 'resolved').length;
+  const closedCount = countSource.filter(t => t.status === 'closed').length;
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex items-center justify-between">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Help Desk</h2>
+        </div>
+        <button onClick={() => setModalOpen(true)} className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs">
+          + Raise Ticket
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm"><div className="text-xs font-semibold text-slate-400">Open</div><div className="text-2xl font-extrabold text-amber-600 mt-1">{openCount}</div></div>
+        <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm"><div className="text-xs font-semibold text-slate-400">In Progress</div><div className="text-2xl font-extrabold text-sky-600 mt-1">{progCount}</div></div>
+        <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm"><div className="text-xs font-semibold text-slate-400">Resolved</div><div className="text-2xl font-extrabold text-emerald-600 mt-1">{resCount}</div></div>
+        <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm"><div className="text-xs font-semibold text-slate-400">Closed</div><div className="text-2xl font-extrabold text-slate-600 mt-1">{closedCount}</div></div>
+      </div>
+
+      {isSupportStaff && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <h3 className="font-bold text-slate-900 text-sm">Support Ticket Queue</h3>
+            <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 bg-slate-50">
+              <option value="">All Statuses</option>
+              <option value="open">Open</option>
+              <option value="in_progress">In Progress</option>
+              <option value="resolved">Resolved</option>
+              <option value="closed">Closed</option>
+            </select>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {allTickets.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">No tickets in queue.</div>
+            ) : allTickets.map(t => (
+              <div key={t.id} className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-mono font-bold text-indigo-600">{t.ticket_code}</span>
+                    <span className="font-bold text-slate-900 text-sm">{t.subject}</span>
+                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${priorityBadge(t.priority)}`}>{t.priority}</span>
+                    <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${ticketBadge(t.status)}`}>{t.status.replace('_', ' ')}</span>
+                  </div>
+                  <div className="text-slate-600">{t.category} · Raised by <strong>{t.employee_name}</strong> ({t.employee_code || t.employee_email})</div>
+                  <div className="text-slate-500">{t.description}</div>
+                  {t.resolution_notes && <div className="text-emerald-700 font-medium">Resolution: {t.resolution_notes}</div>}
+                </div>
+                <div className="flex flex-wrap gap-2 flex-shrink-0">
+                  {t.status === 'open' && (
+                    <button onClick={() => handleStatusUpdate(t.id, 'in_progress')} className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-semibold">Start Progress</button>
+                  )}
+                  {(t.status === 'open' || t.status === 'in_progress') && (
+                    <button onClick={() => handleStatusUpdate(t.id, 'resolved')} className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">Resolve</button>
+                  )}
+                  {t.status !== 'closed' && (
+                    <button onClick={() => handleStatusUpdate(t.id, 'closed')} className="px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white font-semibold">Close</button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-100 font-bold text-slate-900 text-sm">My Tickets</div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs text-slate-700">
+            <thead className="bg-slate-50 uppercase text-slate-400 font-semibold border-b border-slate-100">
+              <tr><th className="px-5 py-3">Ticket ID</th><th className="px-5 py-3">Category</th><th className="px-5 py-3">Subject</th><th className="px-5 py-3">Priority</th><th className="px-5 py-3">Status</th><th className="px-5 py-3">Resolution Notes</th><th className="px-5 py-3 text-right">Action</th></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {myTickets.length === 0 ? (
+                <tr><td colSpan="7" className="text-center py-8 text-slate-400">No tickets raised yet.</td></tr>
+              ) : myTickets.map(t => (
+                <tr key={t.id}>
+                  <td className="px-5 py-3 font-mono font-bold text-indigo-600">{t.ticket_code}</td>
+                  <td className="px-5 py-3">{t.category}</td>
+                  <td className="px-5 py-3 font-semibold text-slate-900">{t.subject}</td>
+                  <td className="px-5 py-3"><span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${priorityBadge(t.priority)}`}>{t.priority}</span></td>
+                  <td className="px-5 py-3"><span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${ticketBadge(t.status)}`}>{t.status.replace('_', ' ')}</span></td>
+                  <td className="px-5 py-3 text-slate-500">{t.resolution_notes || '—'}</td>
+                  <td className="px-5 py-3 text-right">
+                    {t.status !== 'closed' ? (
+                      <button onClick={() => handleStatusUpdate(t.id, 'closed')} className="text-slate-600 hover:underline font-semibold">Close</button>
+                    ) : (
+                      <button onClick={() => handleStatusUpdate(t.id, 'open')} className="text-indigo-600 hover:underline font-semibold">Reopen</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-base font-bold text-slate-900">Raise Help Desk Ticket</h3>
+              <button onClick={() => setModalOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <form onSubmit={handleCreate} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold block mb-1">Category</label>
+                  <select value={category} onChange={e => setCategory(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
+                    <option value="IT & Systems">IT & Systems</option>
+                    <option value="HR & Policies">HR & Policies</option>
+                    <option value="Payroll & Finance">Payroll & Finance</option>
+                    <option value="Facilities & Admin">Facilities & Admin</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Priority</label>
+                  <select value={priority} onChange={e => setPriority(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
+                    <option value="Low">Low</option>
+                    <option value="Medium">Medium</option>
+                    <option value="High">High</option>
+                    <option value="Urgent">Urgent</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">Subject</label>
+                <input type="text" required placeholder="Brief summary of your issue" value={subject} onChange={e => setSubject(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">Description</label>
+                <textarea required rows="4" placeholder="Describe the issue or request in detail..." value={description} onChange={e => setDescription(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50"></textarea>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-slate-600 font-semibold">Cancel</button>
+                <button type="submit" disabled={submitting} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold">{submitting ? 'Submitting...' : 'Submit Ticket'}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 8. HOLIDAYS & NOTIFICATIONS
 function HolidaysTab({ isAdminOrHR, showToast }) {
   const [holidays, setHolidays] = useState([]);
   const [modalOpen, setModalOpen] = useState(false);

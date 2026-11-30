@@ -45,7 +45,7 @@ def _parse_hhmm(hhmm: str) -> tuple[int, int]:
         parts = hhmm.strip().split(":")
         return int(parts[0]), int(parts[1])
     except Exception:
-        return 9, 0
+        return 9, 30
 
 
 def format_duration_hm(hours_float: float) -> str:
@@ -60,13 +60,13 @@ def evaluate_shift_rules(
     check_out: Optional[datetime] = None,
 ) -> dict:
     """
-    Evaluate Late-In / Early-Out against shift timings (e.g. 09:00 - 18:00),
+    Evaluate Late-In / Early-Out against shift timings (e.g. 09:30 - 18:00),
     calculate elapsed time between Clock-In and Clock-Out, and mark Present.
     """
-    grace_mins = shift.grace_period_mins if shift else 15
-    full_hours = shift.full_day_hours if shift else 9.0
+    grace_mins = shift.grace_period_mins if shift else 0
+    full_hours = shift.full_day_hours if shift else 8.5
 
-    start_str = shift.start_time if shift else "09:00"
+    start_str = shift.start_time if shift else "09:30"
     end_str = shift.end_time if shift else "18:00"
     sh, sm = _parse_hhmm(start_str)
     eh, em = _parse_hhmm(end_str)
@@ -139,6 +139,13 @@ def _format_attendance(session: Session, att: Attendance) -> AttendanceResponse:
         p_out = att.check_out if att.check_out.tzinfo else att.check_out.replace(tzinfo=IST)
         calc_hours = round(max(0.0, (p_out - p_in).total_seconds() / 3600.0), 2)
 
+    is_late = bool(att.is_late)
+    late_minutes = att.late_minutes or 0
+    if att.check_in and shift:
+        eval_res = evaluate_shift_rules(shift, att.check_in, att.check_out)
+        is_late = eval_res["is_late"]
+        late_minutes = eval_res["late_minutes"]
+
     return AttendanceResponse(
         id=att.id,
         employee_id=att.employee_id,
@@ -152,8 +159,8 @@ def _format_attendance(session: Session, att: Attendance) -> AttendanceResponse:
         check_out=att.check_out,
         work_hours=calc_hours,
         status=display_status,
-        is_late=bool(att.is_late),
-        late_minutes=att.late_minutes or 0,
+        is_late=is_late,
+        late_minutes=late_minutes,
         is_early_out=bool(att.is_early_out),
         early_out_minutes=att.early_out_minutes or 0,
         detected_ot_hours=att.detected_ot_hours or 0.0,

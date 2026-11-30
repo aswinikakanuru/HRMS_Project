@@ -11,6 +11,7 @@ def migrate_postgres_schema():
     migrations = {
         "users": {
             "leadership_title": "VARCHAR(100)",
+            "must_change_password": "BOOLEAN NOT NULL DEFAULT FALSE",
         },
         "employees": {
             "shift_id": "INTEGER REFERENCES shifts(id)",
@@ -57,6 +58,13 @@ def migrate_postgres_schema():
                 if col_name not in existing:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
 
+        if engine.dialect.name == "postgresql" and inspector.has_table("employees"):
+            emp_cols = {c["name"]: c for c in inspector.get_columns("employees")}
+            for nullable_col in ("department_id", "designation_id"):
+                col_meta = emp_cols.get(nullable_col)
+                if col_meta and col_meta.get("nullable") is False:
+                    conn.execute(text(f"ALTER TABLE employees ALTER COLUMN {nullable_col} DROP NOT NULL"))
+
 
 def seed_initial_shifts():
     """Ensure base shift definitions exist without creating unwanted demo users."""
@@ -68,15 +76,15 @@ def seed_initial_shifts():
             Shift(
                 name="General Shift",
                 code="GS",
-                start_time="09:00",
+                start_time="09:30",
                 end_time="18:00",
-                grace_period_mins=15,
+                grace_period_mins=0,
                 late_half_day_threshold_mins=60,
                 early_out_half_day_threshold_mins=60,
                 half_day_threshold_hours=4.5,
-                full_day_hours=9.0,
+                full_day_hours=8.5,
                 is_rotational=False,
-                description="Standard 9 AM - 6 PM day shift.",
+                description="Standard 9:30 AM - 6:00 PM day shift.",
             ),
             Shift(
                 name="Morning Shift",
@@ -133,8 +141,16 @@ def seed_initial_shifts():
             ),
         ]
         for s in default_shifts:
-            if not session.exec(select(Shift).where(Shift.code == s.code)).first():
+            existing_shift = session.exec(select(Shift).where(Shift.code == s.code)).first()
+            if not existing_shift:
                 session.add(s)
+            elif s.code == "GS":
+                existing_shift.start_time = "09:30"
+                existing_shift.end_time = "18:00"
+                existing_shift.grace_period_mins = 0
+                existing_shift.full_day_hours = 8.5
+                existing_shift.description = "Standard 9:30 AM - 6:00 PM day shift."
+                session.add(existing_shift)
         session.commit()
 
         gs_shift = session.exec(select(Shift).where(Shift.code == "GS")).first()
