@@ -1,0 +1,837 @@
+import json
+import os
+import random
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import uvicorn
+from sqlmodel import Session, select
+
+from database import engine
+from services.auth_service import hash_password
+from main import app
+from models import (
+    Attendance,
+    Department,
+    Designation,
+    Employee,
+    EmployeeDocument,
+    HelpDeskTicket,
+    LeaveApproval,
+    LeaveRequest,
+    Notification,
+    OvertimeRequest,
+    RegularisationRequest,
+    Shift,
+    User,
+    WFHRequest,
+)
+from services.attendance_service import evaluate_shift_rules
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def test_shift_rules_and_duration():
+    gs = Shift(
+        name="General Shift",
+        code="GS",
+        start_time="09:30",
+        end_time="18:00",
+        grace_period_mins=0,
+        full_day_hours=8.5,
+    )
+    # On time at 09:10 -> 18:10 = 9.0h, Present, not late
+    r1 = evaluate_shift_rules(gs, datetime(2026, 11, 25, 9, 10, tzinfo=IST), datetime(2026, 11, 25, 18, 10, tzinfo=IST))
+    assert r1["is_late"] is False and r1["late_minutes"] == 0
+    assert r1["status"] == "Present"
+    assert r1["deduction_reason"] is None
+    assert r1["work_hours"] == 9.0
+
+    # Exact 09:30 start -> On Time
+    r2 = evaluate_shift_rules(gs, datetime(2026, 11, 25, 9, 30, tzinfo=IST), datetime(2026, 11, 25, 18, 0, tzinfo=IST))
+    assert r2["is_late"] is False and r2["late_minutes"] == 0
+    assert r2["work_hours"] == 8.5
+
+    # After 09:30 (e.g. 09:40 -> 0h 10m 00s late, Present, no Auto Half-Day)
+    r3 = evaluate_shift_rules(gs, datetime(2026, 11, 25, 9, 40, tzinfo=IST), datetime(2026, 11, 25, 12, 40, tzinfo=IST))
+    assert r3["is_late"] is True and r3["late_minutes"] == 10 and r3["late_seconds"] == 600
+    assert r3["status"] == "Present"
+    assert r3["deduction_reason"] is None
+    assert r3["work_hours"] == 3.0
+
+    # Seconds precision right after 09:30:00 (09:30:05 IST -> 5 seconds late)
+    r4 = evaluate_shift_rules(gs, datetime(2026, 11, 25, 9, 30, 5, tzinfo=IST))
+    assert r4["is_late"] is True and r4["late_seconds"] == 5 and r4["late_minutes"] == 0
+
+    # UTC-aware DB datetime normalization (05:07:34 UTC == 10:37:34 IST -> 1h 07m 34s = 4054s late)
+    r5 = evaluate_shift_rules(gs, datetime(2026, 11, 30, 5, 7, 34, tzinfo=timezone.utc))
+    assert r5["is_late"] is True and r5["late_seconds"] == 4054 and r5["late_minutes"] == 67
+    print("[PASS] Attendance 9:30 AM - 6:00 PM shift, On Time vs h/m/s late & UTC->IST normalization verified")
+
+
+def _req(base_url: str, method: str, path: str, body=None, headers=None):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    hdrs = {"Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw) if raw else None
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8")
+        return exc.code, json.loads(raw) if raw else None
+
+
+def _login(base_url: str, email: str, password: str) -> dict:
+    status_code, data = _req(base_url, "POST", "/auth/login-json", {"email": email, "password": password})
+    assert status_code == 200, f"Login failed for {email}: {status_code} {data}"
+    return {"Authorization": f"Bearer {data['access_token']}"}
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_end_to_end_five_roles_admin_onboarding_and_ui():
+    port = _find_free_port()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    base_url = f"http://127.0.0.1:{port}"
+    for _ in range(50):
+        try:
+            st, _ = _req(base_url, "GET", "/api/status")
+            if st == 200:
+                break
+        except Exception:
+            time.sleep(0.1)
+
+    rand_tag = random.randint(10000, 99999)
+    temp_user_ids: list[int] = []
+    temp_emp_ids: list[int] = []
+    pre_existing_notif_ids: set[int] = set()
+    pw = "TestPass@123"
+
+    try:
+        with Session(engine) as s:
+            pre_existing_notif_ids = {n.id for n in s.exec(select(Notification)).all()}
+            depts = s.exec(select(Department).order_by(Department.id)).all()
+            desigs = s.exec(select(Designation).order_by(Designation.id)).all()
+            dept1_id = depts[0].id
+            dept2_id = depts[1].id if len(depts) > 1 else dept1_id
+            desig_id = desigs[0].id
+
+            def seed_temp(prefix, role, fname, lname, dept_id, leadership_title=None, manager_id=None, hr_id=None):
+                u = User(
+                    name=f"{fname} {lname}",
+                    email=f"{prefix}_{rand_tag}@example.com",
+                    hashed_password=hash_password(pw),
+                    role=role,
+                    leadership_title=leadership_title,
+                    is_active=True,
+                )
+                s.add(u)
+                s.commit()
+                s.refresh(u)
+                temp_user_ids.append(u.id)
+
+                e = Employee(
+                    employee_code=f"TST-{prefix.upper()}-{rand_tag}",
+                    firstname=fname,
+                    lastname=lname,
+                    email=u.email,
+                    department_id=dept_id,
+                    designation_id=desig_id,
+                    manager_id=manager_id,
+                    hr_id=hr_id,
+                    joining_date=date.today(),
+                    user_id=u.id,
+                )
+                s.add(e)
+                s.commit()
+                s.refresh(e)
+                temp_emp_ids.append(e.id)
+                return {"user_id": u.id, "email": u.email, "emp_id": e.id}
+
+            ceo = seed_temp("ceo", "Leadership", "Test", "CEO", dept1_id, leadership_title="CEO")
+            director = seed_temp("dir", "Leadership", "Test", "Director", dept2_id, leadership_title="Director", manager_id=ceo["emp_id"])
+            hr = seed_temp("hr", "HR", "Test", "HR", dept1_id, manager_id=ceo["emp_id"])
+            hr2 = seed_temp("hr2", "HR", "Other", "HR", dept2_id, manager_id=ceo["emp_id"])
+            mgr1 = seed_temp("mgr1", "Manager", "Eng", "Manager", dept1_id, manager_id=ceo["emp_id"])
+            mgr2 = seed_temp("mgr2", "Manager", "IT", "Manager", dept2_id, manager_id=director["emp_id"])
+            adm = seed_temp("adm", "Admin", "Test", "Admin", dept1_id, manager_id=mgr1["emp_id"], hr_id=hr["emp_id"])
+            emp1 = seed_temp("emp1", "Employee", "Eng", "Member", dept1_id, manager_id=mgr1["emp_id"], hr_id=hr["emp_id"])
+            emp2 = seed_temp("emp2", "Employee", "IT", "Member", dept2_id, manager_id=mgr2["emp_id"], hr_id=hr2["emp_id"])
+
+        h_ceo = _login(base_url, ceo["email"], pw)
+        h_dir = _login(base_url, director["email"], pw)
+        h_adm = _login(base_url, adm["email"], pw)
+        h_hr = _login(base_url, hr["email"], pw)
+        h_hr2 = _login(base_url, hr2["email"], pw)
+        h_mgr1 = _login(base_url, mgr1["email"], pw)
+        h_mgr2 = _login(base_url, mgr2["email"], pw)
+        h_emp1 = _login(base_url, emp1["email"], pw)
+        print("[PASS] All 5 role accounts logged in")
+
+        # 1. Verify ONLY Admin can create & delete employees with email + one-time password,
+        #    user must change OTP to private password, and ONLY HR can assign role/designation/manager
+        new_email = f"newemp_{rand_tag}@example.com"
+        otp_pass = "TempOtp@123"
+        private_pass = "PrivatePass@999"
+        emp_payload = {
+            "employee_code": f"EMP-{rand_tag}",
+            "firstname": "Temp",
+            "lastname": f"User{rand_tag}",
+            "email": new_email,
+            "password": otp_pass,
+            "joining_date": date.today().isoformat(),
+        }
+        assert _req(base_url, "POST", "/employees/", body=emp_payload, headers=h_hr)[0] == 403
+        assert _req(base_url, "POST", "/employees/", body=emp_payload, headers=h_mgr1)[0] == 403
+        assert _req(base_url, "POST", "/auth/register", body={"name": "X", "email": f"x{rand_tag}@example.com", "password": "Password123"}, headers=h_hr)[0] == 403
+
+        # Admin must NOT be allowed to assign role, designation, or reporting manager during creation
+        assert _req(base_url, "POST", "/employees/", body={**emp_payload, "role": "Manager"}, headers=h_adm)[0] == 403
+        assert _req(base_url, "POST", "/employees/", body={**emp_payload, "designation_id": desig_id}, headers=h_adm)[0] == 403
+        assert _req(base_url, "POST", "/employees/", body={**emp_payload, "manager_id": mgr1["emp_id"]}, headers=h_adm)[0] == 403
+
+        st, created = _req(base_url, "POST", "/employees/", body=emp_payload, headers=h_adm)
+        assert st == 201, created
+        assert created["must_change_password"] is True
+        assert created["role"] == "Employee"
+        assert created["department_id"] is None
+        assert created["designation_id"] is None
+        assert created["manager_id"] is None
+        temp_emp_ids.append(created["id"])
+        if created.get("user_id"):
+            temp_user_ids.append(created["user_id"])
+
+        # New employee logs in with OTP -> blocked from app endpoints until password is changed
+        st_otp_login, otp_login_data = _req(base_url, "POST", "/auth/login-json", {"email": new_email, "password": otp_pass})
+        assert st_otp_login == 200 and otp_login_data["must_change_password"] is True
+        h_new_otp = {"Authorization": f"Bearer {otp_login_data['access_token']}"}
+        assert _req(base_url, "GET", "/employees/me", headers=h_new_otp)[0] == 403
+        st_getu, getu_data = _req(base_url, "GET", "/auth/getuser", headers=h_new_otp)
+        assert st_getu == 200 and getu_data["must_change_password"] is True
+
+        # Cannot reuse OTP as new password
+        assert _req(base_url, "POST", "/auth/change-password", body={"current_password": otp_pass, "new_password": otp_pass}, headers=h_new_otp)[0] == 400
+        # Change to private password
+        st_cp, cp_data = _req(base_url, "POST", "/auth/change-password", body={"current_password": otp_pass, "new_password": private_pass}, headers=h_new_otp)
+        assert st_cp == 200 and cp_data["must_change_password"] is False
+        # OTP no longer works; private password works and unlocks portal
+        assert _req(base_url, "POST", "/auth/login-json", {"email": new_email, "password": otp_pass})[0] == 401
+        h_new = _login(base_url, new_email, private_pass)
+        st_me, me_data = _req(base_url, "GET", "/employees/me", headers=h_new)
+        assert st_me == 200 and me_data["email"] == new_email and me_data["must_change_password"] is False
+
+        # ONLY HR (not Admin, not Manager) can assign role, designation, reporting manager, and individual HR
+        assign_body = {
+            "role": "Manager",
+            "department_id": dept1_id,
+            "designation_id": desig_id,
+            "manager_id": mgr1["emp_id"],
+            "hr_id": hr["emp_id"],
+        }
+        assert _req(base_url, "PATCH", f"/employees/{created['id']}/assign", body=assign_body, headers=h_adm)[0] == 403
+        assert _req(base_url, "PATCH", f"/employees/{created['id']}/assign", body=assign_body, headers=h_mgr1)[0] == 403
+        assert _req(base_url, "PUT", f"/employees/{created['id']}", body={"manager_id": mgr1["emp_id"]}, headers=h_adm)[0] == 403
+        assert _req(base_url, "PUT", f"/employees/{created['id']}", body={"hr_id": hr["emp_id"]}, headers=h_adm)[0] == 403
+        assert _req(base_url, "PUT", f"/employees/{created['id']}", body={"designation_id": desig_id}, headers=h_adm)[0] == 403
+        assert _req(base_url, "PUT", f"/employees/{created['id']}", body={"role": "Manager"}, headers=h_adm)[0] == 403
+
+        st_assign, assigned = _req(base_url, "PATCH", f"/employees/{created['id']}/assign", body=assign_body, headers=h_hr)
+        assert st_assign == 200, assigned
+        assert assigned["role"] == "Manager"
+        assert assigned["department_id"] == dept1_id
+        assert assigned["designation_id"] == desig_id
+        assert assigned["manager_id"] == mgr1["emp_id"]
+        assert assigned["hr_id"] == hr["emp_id"]
+        assert assigned["hr_name"] == "Test HR"
+
+        # Non-Admin cannot delete; Admin cannot self-delete; Admin can delete employee
+        assert _req(base_url, "DELETE", f"/employees/{created['id']}", headers=h_hr)[0] == 403
+        assert _req(base_url, "DELETE", f"/employees/{created['id']}", headers=h_mgr1)[0] == 403
+        assert _req(base_url, "DELETE", f"/employees/{adm['emp_id']}", headers=h_adm)[0] == 400
+        st_del, _ = _req(base_url, "DELETE", f"/employees/{created['id']}", headers=h_adm)
+        assert st_del == 200
+        assert _req(base_url, "POST", "/auth/login-json", {"email": new_email, "password": private_pass})[0] == 401
+        print("[PASS] Admin-only OTP onboarding + forced password change + HR-only role/designation/manager assignment verified")
+
+        # 2. Verify approval routing:
+        d1 = (date(2027, 1, 1) + timedelta(days=random.randint(1, 300))).isoformat()
+        d2 = (date(2028, 1, 1) + timedelta(days=random.randint(1, 300))).isoformat()
+
+        # Employee -> Assigned Reporting Manager -> Assigned Individual HR
+        st, emp_wfh = _req(base_url, "POST", "/wfh/apply", body={"start_date": d1, "end_date": d1, "reason": "Remote focus"}, headers=h_emp1)
+        assert st == 201 and emp_wfh["status"] == "pending_manager"
+        assert emp_wfh["manager_name"] == "Eng Manager"
+        assert emp_wfh["hr_name"] == "Test HR"
+        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_hr)[0] == 403
+        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_mgr2)[0] == 403
+        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_adm)[0] == 403
+        _, hr_track = _req(base_url, "GET", "/wfh/hr-tracking", headers=h_hr)
+        assert any(w["id"] == emp_wfh["id"] for w in hr_track)
+        _, hr2_track = _req(base_url, "GET", "/wfh/hr-tracking", headers=h_hr2)
+        assert all(w["id"] != emp_wfh["id"] for w in hr2_track)
+        _, adm_pending_wfh = _req(base_url, "GET", "/wfh/pending", headers=h_adm)
+        assert all(w["id"] != emp_wfh["id"] for w in adm_pending_wfh)
+        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_mgr1)[1]["status"] == "pending_hr"
+        # Non-assigned HR (hr2) must NOT see or review emp1's pending_hr request
+        _, hr2_pending = _req(base_url, "GET", "/wfh/pending", headers=h_hr2)
+        assert all(w["id"] != emp_wfh["id"] for w in hr2_pending)
+        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_hr2)[0] == 403
+        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_hr)[1]["status"] == "approved"
+
+        # Manager / HR -> Director / CEO
+        st, mgr_wfh = _req(base_url, "POST", "/wfh/apply", body={"start_date": d1, "end_date": d1, "reason": "IT work"}, headers=h_mgr2)
+        assert st == 201 and mgr_wfh["status"] == "pending_leadership"
+        assert _req(base_url, "POST", f"/wfh/{mgr_wfh['id']}/review", body={"action": "approved"}, headers=h_dir)[1]["status"] == "approved"
+
+        st, hr_wfh = _req(base_url, "POST", "/wfh/apply", body={"start_date": d2, "end_date": d2, "reason": "HR work"}, headers=h_hr)
+        assert st == 201 and hr_wfh["status"] == "pending_leadership"
+        assert _req(base_url, "POST", f"/wfh/{hr_wfh['id']}/review", body={"action": "approved"}, headers=h_ceo)[1]["status"] == "approved"
+
+        # Admin -> Assigned Manager or HR
+        st, adm_wfh1 = _req(base_url, "POST", "/wfh/apply", body={"start_date": d1, "end_date": d1, "reason": "Admin with manager"}, headers=h_adm)
+        assert st == 201 and adm_wfh1["status"] == "pending_manager"
+        assert _req(base_url, "POST", f"/wfh/{adm_wfh1['id']}/review", body={"action": "approved"}, headers=h_adm)[0] == 403
+        assert _req(base_url, "POST", f"/wfh/{adm_wfh1['id']}/review", body={"action": "approved"}, headers=h_mgr1)[1]["status"] == "approved"
+
+        st_upd, _ = _req(base_url, "PATCH", f"/employees/{adm['emp_id']}/assign", body={"manager_id": None}, headers=h_hr)
+        assert st_upd == 200
+        st, adm_wfh2 = _req(base_url, "POST", "/wfh/apply", body={"start_date": d2, "end_date": d2, "reason": "Admin unassigned -> HR"}, headers=h_adm)
+        assert st == 201 and adm_wfh2["status"] == "pending_hr"
+        assert _req(base_url, "POST", f"/wfh/{adm_wfh2['id']}/review", body={"action": "approved"}, headers=h_hr)[1]["status"] == "approved"
+        print("[PASS] 5-role approvals verified (Admin routes to assigned Manager or HR)")
+
+        # 3. Scoped Employee Visibility & Search (and real DB employees Santhosh / Ashritha present)
+        _, mgr2_team = _req(base_url, "GET", "/employees/?scope=all", headers=h_mgr2)
+        mgr2_emails = {e["email"] for e in mgr2_team}
+        assert emp2["email"] in mgr2_emails and emp1["email"] not in mgr2_emails
+
+        _, s_res = _req(base_url, "GET", "/employees/?q=Santhosh", headers=h_hr)
+        assert any(e["email"].lower() == "santhosh@letitbex.com" for e in s_res)
+        _, a_res = _req(base_url, "GET", "/employees/?q=Ashritha", headers=h_hr)
+        assert any(e["email"].lower() == "ashritha.varla@letitbexai.com" for e in a_res)
+
+        # Company-wide directory search (by employee name ONLY, accessible to regular Employee) + exact fields
+        st_dir, dir_res = _req(base_url, "GET", "/employees/directory?q=Santhosh", headers=h_emp1)
+        assert st_dir == 200 and len(dir_res) >= 1
+        santhosh_dir = next(d for d in dir_res if d["email"].lower() == "santhosh@letitbex.com")
+        assert set(santhosh_dir.keys()) == {"id", "employee_code", "name", "email", "role", "manager_name", "manager_email", "hr_name", "hr_email", "profile_pic"}
+        assert santhosh_dir["manager_email"].lower() == "ashritha.varla@letitbexai.com"
+
+        # Searching by manager name ('Ashritha') must return only Ashritha, NOT Santhosh
+        _, mgr_name_dir = _req(base_url, "GET", "/employees/directory?q=Ashritha", headers=h_emp1)
+        assert all("ashritha" in d["name"].lower() for d in mgr_name_dir)
+        assert all(d["email"].lower() != "santhosh@letitbex.com" for d in mgr_name_dir)
+
+        # Optional profile pic upload, update & remove (available to any employee)
+        tiny_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?"
+            b"\x00\x05\xfe\x02\xfeA\x89\x94\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        boundary = "----HRMSTestBoundary7MA4YWxkTrZu0gW"
+        mp_body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="avatar.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode("utf-8") + tiny_png + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        up_req = urllib.request.Request(
+            f"{base_url}/employees/me/profile-pic",
+            data=mp_body,
+            headers={**h_emp1, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(up_req, timeout=10) as up_resp:
+            assert up_resp.status == 200
+            up_data = json.loads(up_resp.read().decode("utf-8"))
+        assert up_data["profile_pic"] and up_data["profile_pic"].startswith("/static/uploads/avatars/")
+
+        _, emp1_dir = _req(base_url, "GET", "/employees/directory?q=Eng%20Member", headers=h_mgr2)
+        assert any(d["email"] == emp1["email"] and d["profile_pic"] == up_data["profile_pic"] for d in emp1_dir)
+
+        st_del_pic, del_pic_data = _req(base_url, "DELETE", "/employees/me/profile-pic", headers=h_emp1)
+        assert st_del_pic == 200 and del_pic_data["profile_pic"] is None
+        print("[PASS] Company directory search & optional profile photo upload/edit/remove verified")
+
+        # Optional employee documents (Aadhaar, PAN, etc.) upload / list / HR lookup / delete
+        st_docs_0, docs_0 = _req(base_url, "GET", "/employees/me/documents", headers=h_emp1)
+        assert st_docs_0 == 200 and docs_0 == []
+        doc_body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="document_type"\r\n\r\nAdhaar\r\n'
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="document_number"\r\n\r\n1234-5678-9012\r\n'
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="aadhaar.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode("utf-8") + tiny_png + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        doc_req = urllib.request.Request(
+            f"{base_url}/employees/me/documents",
+            data=doc_body,
+            headers={**h_emp1, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(doc_req, timeout=10) as doc_resp:
+            assert doc_resp.status == 201
+            doc_data = json.loads(doc_resp.read().decode("utf-8"))
+        assert doc_data["document_type"] == "Aadhaar"
+        assert doc_data["document_number"] == "1234-5678-9012"
+        assert doc_data["file_url"].startswith("/static/uploads/documents/")
+        st_docs_1, docs_1 = _req(base_url, "GET", "/employees/me/documents", headers=h_emp1)
+        assert st_docs_1 == 200 and any(d["id"] == doc_data["id"] for d in docs_1)
+        st_hr_docs, hr_docs = _req(base_url, "GET", f"/employees/{emp1['emp_id']}/documents", headers=h_hr)
+        assert st_hr_docs == 200 and any(d["id"] == doc_data["id"] for d in hr_docs)
+        assert _req(base_url, "GET", f"/employees/{emp1['emp_id']}/documents", headers=h_mgr2)[0] == 403
+        assert _req(base_url, "DELETE", f"/employees/me/documents/{doc_data['id']}", headers=h_hr)[0] == 403
+        assert _req(base_url, "DELETE", f"/employees/me/documents/{doc_data['id']}", headers=h_emp1)[0] == 200
+        print("[PASS] Optional employee documents (Aadhaar, PAN, etc.) verified")
+
+        # Leave & On-Duty types seeded cleanly across roles (no duplicate PTO)
+        st_lt, leave_types = _req(base_url, "GET", "/leaves/types", headers=h_emp1)
+        assert st_lt == 200
+        lt_names = {t["name"] for t in leave_types}
+        assert {"Casual Leave", "Sick Leave", "Earned / Privilege Leave", "On Duty (Client / Field Work)", "Compensatory Off"}.issubset(lt_names)
+        assert "Paid Time Off" not in lt_names
+
+        # Update and verify employee personal details on Home summary
+        st_pd, pd_res = _req(
+            base_url,
+            "PATCH",
+            "/employees/me/personal-details",
+            body={
+                "personal_email": f"personal_{rand_tag}@gmail.com",
+                "phone": "+91 9876543210",
+                "date_of_birth": "1999-05-15",
+                "graduation": "B.Tech",
+            },
+            headers=h_emp1,
+        )
+        assert st_pd == 200
+        assert pd_res["personal_email"] == f"personal_{rand_tag}@gmail.com"
+        assert pd_res["graduation"] == "B.Tech"
+
+        _, sum_emp1 = _req(base_url, "GET", "/dashboard/my-summary", headers=h_emp1)
+        assert sum_emp1["manager_name"] == "Eng Manager"
+        assert sum_emp1["manager_email"] == mgr1["email"]
+        assert sum_emp1["hr_name"] == "Test HR"
+        assert sum_emp1["hr_email"] == hr["email"]
+        assert sum_emp1["personal_email"] == f"personal_{rand_tag}@gmail.com"
+        assert sum_emp1["office_email"] == emp1["email"]
+        assert sum_emp1["phone"] == "+91 9876543210"
+        assert sum_emp1["date_of_birth"] == "1999-05-15"
+        assert sum_emp1["joining_date"] == date.today().isoformat()
+        assert sum_emp1["graduation"] == "B.Tech"
+
+        # Verify Birthdays & Work Anniversaries celebrations endpoint (only within 15 days)
+        today_ist = datetime.now(IST).date()
+        dob_today = date(1998, today_ist.month, today_ist.day)
+        anniv_1yr = date(today_ist.year - 1, today_ist.month, today_ist.day)
+        dob_far = today_ist + timedelta(days=25)
+        dob_far_past_year = date(1997, dob_far.month, dob_far.day)
+        _req(
+            base_url,
+            "PATCH",
+            "/employees/me/personal-details",
+            body={"date_of_birth": dob_today.isoformat()},
+            headers=h_emp1,
+        )
+        _req(
+            base_url,
+            "PUT",
+            f"/employees/{emp1['emp_id']}",
+            body={"joining_date": anniv_1yr.isoformat()},
+            headers=h_adm,
+        )
+        _req(
+            base_url,
+            "PUT",
+            f"/employees/{emp2['emp_id']}",
+            body={"date_of_birth": dob_far_past_year.isoformat()},
+            headers=h_adm,
+        )
+        st_cel, cel_data = _req(base_url, "GET", "/dashboard/celebrations", headers=h_emp1)
+        assert st_cel == 200
+        emp1_bday = next(b for b in cel_data["birthdays"] if b["employee_id"] == emp1["emp_id"])
+        assert emp1_bday["is_today"] is True and emp1_bday["days_until"] == 0
+        assert all(b["employee_id"] != emp2["emp_id"] for b in cel_data["birthdays"])
+        assert all(0 <= b["days_until"] <= 15 for b in cel_data["birthdays"])
+        emp1_anniv = next(a for a in cel_data["work_anniversaries"] if a["employee_id"] == emp1["emp_id"])
+        assert emp1_anniv["is_today"] is True and emp1_anniv["days_until"] == 0 and emp1_anniv["years"] == 1
+        # Brand new joiner (0 years today -> next anniv is 365 days away) must NOT appear in <= 15 days list
+        assert all(a["employee_id"] != emp2["emp_id"] for a in cel_data["work_anniversaries"])
+        assert all(0 <= a["days_until"] <= 15 for a in cel_data["work_anniversaries"])
+        print("[PASS] Birthdays, Work Anniversaries (<=15 days) & Personal Details (incl. Date of Joining) verified")
+
+        st_hist, hist_emp1 = _req(base_url, "GET", "/dashboard/history", headers=h_emp1)
+        assert st_hist == 200
+        assert set(hist_emp1.keys()) == {"leave_history", "wfh_history"}
+        assert any(w["id"] == emp_wfh["id"] for w in hist_emp1["wfh_history"])
+        # Dashboard History must show strictly each user's OWN history (even for Admin/HR/Managers)
+        _, hist_mgr2 = _req(base_url, "GET", "/dashboard/history", headers=h_mgr2)
+        assert all(w["employee_id"] == mgr2["emp_id"] for w in hist_mgr2["wfh_history"])
+        _, hist_adm = _req(base_url, "GET", "/dashboard/history", headers=h_adm)
+        assert all(w["employee_id"] == adm["emp_id"] for w in hist_adm["wfh_history"])
+        _, hist_hr = _req(base_url, "GET", "/dashboard/history", headers=h_hr)
+        assert all(w["employee_id"] == hr["emp_id"] for w in hist_hr["wfh_history"])
+
+        # Verify requested departments & department-linked designations (including Team Lead & Intern)
+        st_d, dept_list = _req(base_url, "GET", "/departments/", headers=h_adm)
+        assert st_d == 200
+        dept_map = {d["name"]: d["id"] for d in dept_list}
+        for req_dept in ["Development", "Testing", "Marketing", "Talent Acquisition", "Business Development", "DevOps", "HR", "IT"]:
+            assert req_dept in dept_map, f"Missing department: {req_dept}"
+
+        _, dev_desigs = _req(base_url, "GET", f"/designations/?department_id={dept_map['Development']}", headers=h_adm)
+        dev_titles = {g["title"] for g in dev_desigs}
+        assert {"Software Engineer", "Team Lead", "Intern"}.issubset(dev_titles)
+
+        _, mkt_desigs = _req(base_url, "GET", f"/designations/?department_id={dept_map['Marketing']}", headers=h_adm)
+        mkt_titles = {g["title"] for g in mkt_desigs}
+        assert {"Marketing Associate", "Marketing Manager", "Team Lead", "Intern"}.issubset(mkt_titles)
+
+        _, it_desigs = _req(base_url, "GET", f"/designations/?department_id={dept_map['IT']}", headers=h_adm)
+        it_titles = {g["title"] for g in it_desigs}
+        assert {"IT Manager", "IT Lead", "Intern"}.issubset(it_titles)
+
+        # Admin holiday create & delete
+        hol_date = (date(2029, 1, 1) + timedelta(days=random.randint(1, 200))).isoformat()
+        st_h, hol = _req(base_url, "POST", "/holidays/", body={"name": f"Test Holiday {rand_tag}", "holiday_date": hol_date, "description": "Optional"}, headers=h_adm)
+        assert st_h == 201, hol
+        assert hol["name"] == f"Test Holiday {rand_tag}"
+        st_hd, _ = _req(base_url, "DELETE", f"/holidays/{hol['id']}", headers=h_adm)
+        assert st_hd == 204
+
+        # Help Desk flow (Keka-style categories & issue routing):
+        st_hcats, hcats = _req(base_url, "GET", "/helpdesk/categories", headers=h_emp1)
+        assert st_hcats == 200 and len(hcats) >= 7
+        it_cat = next(c for c in hcats if c["category"] == "IT : Network, VPN & Email Access")
+        assert it_cat["default_team"] == "IT" and it_cat["assigned_to_email"] and it_cat["description"]
+        hr_cat = next(c for c in hcats if c["category"] == "HR : General Employee Support")
+        assert hr_cat["assigned_to_email"] == hr["email"] and hr_cat["description"]
+        hr_doc_cat = next(c for c in hcats if c["category"] == "HR : Document Related Support")
+        assert hr_doc_cat["assigned_to_email"] == hr["email"] and hr_doc_cat["description"]
+        mgr_cat = next(c for c in hcats if c["category"] == "Manager : Team & Work Support")
+        assert mgr_cat["assigned_to_email"] == mgr1["email"]
+
+        # 1) IT ticket -> routed ONLY to IT Manager (mgr2), NOT HR
+        st_hd1, t_res = _req(
+            base_url,
+            "POST",
+            "/helpdesk/",
+            body={
+                "category": "IT : Network, VPN & Email Access",
+                "issue_type": "VPN / Wi-Fi / Network Access",
+                "priority": "High",
+                "subject": "Laptop VPN issue",
+                "description": "Cannot connect",
+            },
+            headers=h_emp1,
+        )
+        assert st_hd1 == 201 and t_res["status"] == "open" and t_res["ticket_code"].startswith("HD-")
+        assert t_res["assigned_team"] == "IT" and t_res["issue_type"] == "VPN / Wi-Fi / Network Access"
+        _, notifs_it_mgr = _req(base_url, "GET", "/notifications/", headers=h_mgr2)
+        assert any(t_res["ticket_code"] in n["title"] for n in notifs_it_mgr)
+        _, notifs_hr = _req(base_url, "GET", "/notifications/", headers=h_hr)
+        assert all(t_res["ticket_code"] not in n["title"] for n in notifs_hr)
+        assert _req(base_url, "GET", "/helpdesk/all", headers=h_emp1)[0] == 403
+        st_it_q, it_q = _req(base_url, "GET", "/helpdesk/all", headers=h_mgr2)
+        assert st_it_q == 200 and any(t["id"] == t_res["id"] for t in it_q)
+        _, hr_q_before = _req(base_url, "GET", "/helpdesk/all", headers=h_hr)
+        assert all(t["id"] != t_res["id"] for t in hr_q_before)
+        assert _req(base_url, "PATCH", f"/helpdesk/{t_res['id']}", body={"status": "resolved"}, headers=h_hr)[0] == 403
+        st_upd_hd, t_upd = _req(base_url, "PATCH", f"/helpdesk/{t_res['id']}", body={"status": "resolved", "resolution_notes": "VPN profile reset"}, headers=h_mgr2)
+        assert st_upd_hd == 200 and t_upd["status"] == "resolved" and t_upd["resolution_notes"] == "VPN profile reset"
+
+        # 2) HR ticket -> routed ONLY to emp1's Individual HR (hr), NOT hr2 or mgr2
+        st_hd2, t_hr = _req(
+            base_url,
+            "POST",
+            "/helpdesk/",
+            body={
+                "category": "HR : General Employee Support",
+                "issue_type": "Leave & Attendance Query",
+                "priority": "Medium",
+                "subject": "Leave balance check",
+                "description": "Please check casual leave",
+            },
+            headers=h_emp1,
+        )
+        assert st_hd2 == 201 and t_hr["assigned_team"] == "HR" and t_hr["assigned_to_employee_id"] == hr["emp_id"]
+        _, hr_q = _req(base_url, "GET", "/helpdesk/all", headers=h_hr)
+        assert any(t["id"] == t_hr["id"] for t in hr_q)
+        _, hr2_q = _req(base_url, "GET", "/helpdesk/all", headers=h_hr2)
+        assert all(t["id"] != t_hr["id"] for t in hr2_q)
+        assert _req(base_url, "PATCH", f"/helpdesk/{t_hr['id']}", body={"status": "resolved"}, headers=h_hr2)[0] == 403
+        assert _req(base_url, "PATCH", f"/helpdesk/{t_hr['id']}", body={"status": "resolved", "resolution_notes": "Verified"}, headers=h_hr)[1]["status"] == "resolved"
+
+        # 3) Manager / Team Support ticket -> routed ONLY to assigned Reporting Manager (mgr1)
+        st_hd3, t_mgr = _req(
+            base_url,
+            "POST",
+            "/helpdesk/",
+            body={
+                "category": "Manager : Team & Work Support",
+                "issue_type": "Project / Task Allocation",
+                "priority": "Low",
+                "subject": "Sprint task help",
+                "description": "Need clarity on module",
+            },
+            headers=h_emp1,
+        )
+        assert st_hd3 == 201 and t_mgr["assigned_team"] == "Manager" and t_mgr["assigned_to_employee_id"] == mgr1["emp_id"]
+        _, mgr1_q = _req(base_url, "GET", "/helpdesk/all", headers=h_mgr1)
+        assert any(t["id"] == t_mgr["id"] for t in mgr1_q)
+        assert _req(base_url, "PATCH", f"/helpdesk/{t_mgr['id']}", body={"status": "resolved"}, headers=h_mgr1)[1]["status"] == "resolved"
+        print("[PASS] Help Desk Keka-style category & issue routing verified")
+
+        # Attendance clock-in & exact h/m/s late calculation via API
+        st_ci, ci_res = _req(base_url, "POST", "/attendance/clock-in", headers=h_emp1)
+        assert st_ci == 200, ci_res
+        now_ist_check = datetime.now(IST)
+        if (now_ist_check.hour, now_ist_check.minute, now_ist_check.second) > (9, 30, 0):
+            assert ci_res["attendance"]["is_late"] is True
+            assert ci_res["attendance"]["late_seconds"] > 0
+        st_hist_att, hist_att = _req(base_url, "GET", "/attendance/my-history", headers=h_emp1)
+        assert st_hist_att == 200 and len(hist_att) >= 1
+        assert hist_att[0]["is_late"] == ci_res["attendance"]["is_late"]
+        assert hist_att[0]["late_seconds"] == ci_res["attendance"]["late_seconds"]
+        _, sum_att = _req(base_url, "GET", "/dashboard/my-summary", headers=h_emp1)
+        assert sum_att["today_attendance"]["is_late"] == ci_res["attendance"]["is_late"]
+        assert sum_att["today_attendance"]["late_seconds"] == ci_res["attendance"]["late_seconds"]
+        print("[PASS] Attendance clock-in late_seconds persistence & UTC->IST readback verified")
+
+        # Work Mode (WFO / Hybrid / Remote) & Location in Personal Details + Organization Directory & Tree
+        assert _req(base_url, "PATCH", "/employees/me/personal-details", {"work_mode": "InvalidMode"}, headers=h_emp1)[0] == 400
+        st_wm1, wm1 = _req(base_url, "PATCH", "/employees/me/personal-details", {"work_mode": "Hybrid", "location": "Hyderabad"}, headers=h_emp1)
+        assert st_wm1 == 200 and wm1["work_mode"] == "Hybrid" and wm1["location"] == "Hyderabad"
+        st_wm2, wm2 = _req(base_url, "PATCH", "/employees/me/personal-details", {"work_mode": "Remote", "location": "Bengaluru"}, headers=h_mgr2)
+        assert st_wm2 == 200 and wm2["work_mode"] == "Remote" and wm2["location"] == "Bengaluru"
+        _, my_sum_wm = _req(base_url, "GET", "/dashboard/my-summary", headers=h_emp1)
+        assert my_sum_wm["work_mode"] == "Hybrid" and my_sum_wm["location"] == "Hyderabad"
+
+        st_org_dir, org_dir = _req(base_url, "GET", f"/employees/organization/directory?department_id={dept1_id}&work_mode=Hybrid", headers=h_emp1)
+        assert st_org_dir == 200
+        assert any(it["email"] == emp1["email"] and it["work_mode"] == "Hybrid" and it["location"] == "Hyderabad" for it in org_dir)
+        assert all(it["department_id"] == dept1_id and it["work_mode"] == "Hybrid" for it in org_dir)
+
+        st_org_tree, org_tree = _req(base_url, "GET", "/employees/organization/tree", headers=h_emp1)
+        assert st_org_tree == 200 and org_tree["total_employees"] >= 1 and len(org_tree["roots"]) >= 1
+        def _tree_contains(nodes, email_target):
+            for n in nodes:
+                if n["email"].lower() == email_target.lower():
+                    return True
+                if _tree_contains(n.get("children", []), email_target):
+                    return True
+            return False
+        assert _tree_contains(org_tree["roots"], ceo["email"])
+        assert _tree_contains(org_tree["roots"], emp1["email"])
+        print("[PASS] Work Mode (WFO/Hybrid/Remote) & Organization Directory/Tree verified")
+
+        # Forgot Password & Reset Password for all users (Employee, Admin, Leadership)
+        assert _req(base_url, "POST", "/auth/forgot-password", {"email": f"missing_{rand_tag}@example.com"})[0] == 404
+        for target_email, target_new_pw in [
+            (emp1["email"], "EmpResetPass@123"),
+            (adm["email"], "AdmResetPass@456"),
+            (ceo["email"], "CeoResetPass@789"),
+        ]:
+            st_fp, fp_res = _req(base_url, "POST", "/auth/forgot-password", {"email": target_email})
+            assert st_fp == 200 and fp_res.get("reset_code"), fp_res
+            assert _req(base_url, "POST", "/auth/reset-password", {
+                "email": target_email,
+                "reset_code": "000000",
+                "new_password": target_new_pw,
+            })[0] == 400
+            st_rp, rp_res = _req(base_url, "POST", "/auth/reset-password", {
+                "email": target_email,
+                "reset_code": fp_res["reset_code"],
+                "new_password": target_new_pw,
+            })
+            assert st_rp == 200, rp_res
+            # Single-use check: reusing same reset_code fails
+            assert _req(base_url, "POST", "/auth/reset-password", {
+                "email": target_email,
+                "reset_code": fp_res["reset_code"],
+                "new_password": "AnotherPass@123",
+            })[0] == 400
+            # Old password fails, new password succeeds
+            assert _req(base_url, "POST", "/auth/login-json", {"email": target_email, "password": pw})[0] == 401
+            st_relog, relog_data = _req(base_url, "POST", "/auth/login-json", {"email": target_email, "password": target_new_pw})
+            assert st_relog == 200 and relog_data["must_change_password"] is False
+        print("[PASS] Forgot Password & Reset Password verified for all user roles")
+
+        # 4. Verify UI content matches user requirements
+        with urllib.request.urlopen(f"{base_url}/", timeout=5) as r:
+            html = r.read().decode("utf-8")
+        assert "HRMS Portal" in html
+        assert "KekaHR" not in html
+        assert "Me & Attendance" not in html
+        assert "Auto Half-Day" not in html
+        assert "Half Day" not in html
+        assert "Quick Role Switcher" not in html
+        assert "ceo@company.com" not in html
+        assert "Employee leaves require Manager + HR approval" not in html
+        assert "Remote work requests & multi-tier approvals" not in html
+        assert "Company-wide holiday calendar" not in html
+        assert "Present / Absent status & worked hours" not in html
+        assert "Sign in using the email and password provided by your Admin" not in html
+        assert "Only Admin can onboard employees and issue login credentials." not in html
+        assert "People operations, attendance & approvals in one place." not in html
+        assert "Reporting Manager" in html
+        assert "History" in html
+        assert html.index("History (Leaves & WFH)") < html.index("Reporting Manager (at bottom of Home)")
+        assert html.index("Reporting Manager (at bottom of Home)") < html.index("Birthdays & Work Anniversaries")
+        assert "manager_email" in html
+        assert "/employees/directory" in html
+        assert "/employees/me/profile-pic" in html
+        assert "Profile Photo" in html
+        assert "Optional — upload, edit framing, or remove anytime" not in html
+        assert "Vertical Adjust" not in html
+        assert "Add Profile Photo (Optional)" not in html
+        assert "Search employees by name..." in html
+        assert "Leave & On-Duty Balances" not in html
+        assert "+ Apply Leave" in html
+        assert "+ Apply Leave / On Duty" not in html
+        assert "annual_quota} days" not in html
+        assert "Today's Log (IST)" not in html
+        assert "Clock Time" in html
+        assert "On Time" in html
+        assert "late_seconds" in html
+        assert "s late" in html
+        assert "Personal Details" in html
+        assert "Personal Email" in html
+        assert "Office Email" in html
+        assert "Phone Number" in html
+        assert "Date of Birth" in html
+        assert "Date of Joining" in html
+        assert "Birthdays" in html
+        assert "Work Anniversaries" in html
+        assert "/dashboard/celebrations" in html
+        assert "Documents" in html
+        assert "/employees/me/documents" in html
+        assert "Aadhaar" in html
+        assert "PAN" in html
+        assert "Graduation" in html
+        assert "Individual HR" not in html
+        assert "Mgr (" not in html
+        assert "HR (${" not in html
+        assert "Enterprise Workspace" not in html
+        assert "HR Assignment" not in html
+        assert "Basic & Personal Details" not in html
+        assert "Scoped to employees" not in html
+        assert "Your profile, contact" not in html
+        assert "/employees/me/personal-details" in html
+        assert "/leaves/hr-tracking" in html
+        assert "/wfh/hr-tracking" in html
+        assert "Help Desk" in html
+        assert "/helpdesk/" in html
+        assert "/helpdesk/categories" in html
+        assert "issue_type" in html
+        assert "Search categories" in html
+        assert "Raise a ticket" in html
+        assert "Open Tickets" in html
+        assert "Closed Tickets" in html
+        assert "Pending Manager (Tier 1)" not in html
+        assert "Pending HR (Tier 2)" not in html
+        assert "Pending Director / CEO" not in html
+        assert "Approval Trail" not in html
+        assert "formatPunctualityLabel(att?.is_late, att?.late_minutes, att?.late_seconds)" in html
+        assert "Showing your assigned team members" not in html
+        assert "Good day," not in html
+        assert "Welcome {summary?.employee_name || user?.name}!" in html
+        assert "+ Add Employee" in html
+        assert "One-Time Password" in html
+        assert "Set Your Private Password" in html
+        assert "/auth/change-password" in html
+        assert "Forgot password?" in html
+        assert "/auth/forgot-password" in html
+        assert "/auth/reset-password" in html
+        assert "Work Mode" in html
+        assert "Location" in html
+        assert "Hybrid" in html
+        assert "Remote" in html
+        assert "On-site" in html
+        assert "WFO (Office)" not in html
+        assert "Organization" in html
+        assert html.index("id: 'holidays'") < html.index("id: 'organization'")
+        assert "Employee Directory" in html
+        assert "Organization Tree" in html
+        assert "Select All" not in html
+        assert "All Departments" in html
+        assert "All Work Modes" in html
+        assert "inline-flex items-start justify-center gap-8 min-w-full" in html
+        org_tree_section = html.split("function OrgTreeNode")[1].split("// 9. ORGANIZATION TAB")[0]
+        assert "WorkModeBadge" not in org_tree_section
+        assert "node.location" not in org_tree_section
+        assert "/employees/organization/directory" in html
+        assert "/employees/organization/tree" in html
+        assert "Assign Role & Designation" in html
+        assert "/assign" in html
+        assert "Delete" in html
+        assert "Regularisation" not in html
+        assert "Regularize" not in html
+        assert "regularisations" not in html
+        print("[PASS] HRMS Portal UI, Delete button, Present/Absent status & shift timing verified")
+        print("\nALL C:\\HRMS VERIFICATION CHECKS PASSED!")
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3)
+        with Session(engine) as s:
+            emp_id_set = set(temp_emp_ids)
+            user_id_set = set(temp_user_ids)
+            for e in s.exec(select(Employee)).all():
+                changed = False
+                if e.manager_id in emp_id_set:
+                    e.manager_id = None
+                    changed = True
+                if e.hr_id in emp_id_set:
+                    e.hr_id = None
+                    changed = True
+                if changed:
+                    s.add(e)
+            s.commit()
+            for la in s.exec(select(LeaveApproval)).all():
+                lr = s.get(LeaveRequest, la.leave_request_id)
+                if la.approver_user_id in user_id_set or (lr and lr.employee_id in emp_id_set):
+                    s.delete(la)
+            s.commit()
+            for model in (LeaveRequest, Attendance, WFHRequest, RegularisationRequest, OvertimeRequest, HelpDeskTicket, EmployeeDocument):
+                for row in s.exec(select(model)).all():
+                    if row.employee_id in emp_id_set:
+                        s.delete(row)
+            for n in s.exec(select(Notification)).all():
+                if n.user_id in user_id_set or n.id not in pre_existing_notif_ids:
+                    s.delete(n)
+            s.commit()
+            for eid in emp_id_set:
+                emp = s.get(Employee, eid)
+                if emp:
+                    s.delete(emp)
+            s.commit()
+            for uid in user_id_set:
+                u = s.get(User, uid)
+                if u:
+                    s.delete(u)
+            s.commit()
+
+
+if __name__ == "__main__":
+    test_shift_rules_and_duration()
+    test_end_to_end_five_roles_admin_onboarding_and_ui()

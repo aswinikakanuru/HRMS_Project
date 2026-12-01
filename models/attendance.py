@@ -25,6 +25,7 @@ class Attendance(SQLModel, table=True):
     status: str = Field(default="present")
     is_late: bool = Field(default=False)
     late_minutes: int = Field(default=0)
+    late_seconds: int = Field(default=0)
     is_early_out: bool = Field(default=False)
     early_out_minutes: int = Field(default=0)
     detected_ot_hours: float = Field(default=0.0)

@@ -18,6 +18,7 @@ from services.leave_service import (
     get_leave_balances as get_leave_balances_service,
     apply_leave as apply_leave_service,
     get_employee_leaves,
+    get_hr_awaiting_manager_leaves,
     get_pending_leaves as get_pending_leaves_service,
     review_leave as review_leave_service,
 )
@@ -74,6 +75,15 @@ def get_pending_leaves(
     current_emp: Employee = Depends(get_current_employee),
 ):
     return get_pending_leaves_service(session, current_user, current_emp)
+
+
+@router.get("/hr-tracking", response_model=list[LeaveResponse])
+def get_hr_tracking_leaves(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(require_roles(["HR"])),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    return get_hr_awaiting_manager_leaves(session, current_user, current_emp)
 
 
 @router.post("/{leave_id}/review", response_model=LeaveApprovalResponse)

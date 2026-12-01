@@ -12,16 +12,24 @@ def migrate_postgres_schema():
         "users": {
             "leadership_title": "VARCHAR(100)",
             "must_change_password": "BOOLEAN NOT NULL DEFAULT FALSE",
+            "reset_token_hash": "VARCHAR(255)",
+            "reset_token_expires_at": "TIMESTAMP WITH TIME ZONE",
         },
         "employees": {
             "shift_id": "INTEGER REFERENCES shifts(id)",
             "profile_pic": "TEXT",
+            "hr_id": "INTEGER REFERENCES employees(id)",
+            "personal_email": "VARCHAR(255)",
+            "graduation": "VARCHAR(255)",
+            "work_mode": "VARCHAR(30) NOT NULL DEFAULT 'On-site'",
+            "location": "VARCHAR(150)",
         },
         "attendance": {
             "shift_id": "INTEGER REFERENCES shifts(id)",
             "work_hours": "DOUBLE PRECISION NOT NULL DEFAULT 0.0",
             "is_late": "BOOLEAN NOT NULL DEFAULT FALSE",
             "late_minutes": "INTEGER NOT NULL DEFAULT 0",
+            "late_seconds": "INTEGER NOT NULL DEFAULT 0",
             "is_early_out": "BOOLEAN NOT NULL DEFAULT FALSE",
             "early_out_minutes": "INTEGER NOT NULL DEFAULT 0",
             "detected_ot_hours": "DOUBLE PRECISION NOT NULL DEFAULT 0.0",
@@ -46,6 +54,13 @@ def migrate_postgres_schema():
             "hr_comments": "TEXT",
             "leadership_status": "VARCHAR(30) NOT NULL DEFAULT 'skipped'",
             "leadership_comments": "TEXT",
+        },
+        "helpdesk_tickets": {
+            "issue_type": "VARCHAR(150)",
+            "assigned_team": "VARCHAR(50)",
+            "assigned_to_employee_id": "INTEGER REFERENCES employees(id)",
+            "assigned_to_name": "VARCHAR(255)",
+            "assigned_to_email": "VARCHAR(255)",
         },
     }
 

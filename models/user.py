@@ -14,5 +14,7 @@ class User(SQLModel, table=True):
     role: str = Field(default="Employee")
     leadership_title: Optional[str] = Field(default=None)  # e.g., "CEO", "Director"
     must_change_password: bool = Field(default=False)
+    reset_token_hash: Optional[str] = Field(default=None)
+    reset_token_expires_at: Optional[datetime] = Field(default=None)
     is_active: bool = Field(default=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

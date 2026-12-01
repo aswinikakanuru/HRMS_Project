@@ -8,6 +8,7 @@ from dependencies.auth import get_current_employee, require_roles
 from services.wfh_service import (
     apply_wfh as apply_wfh_service,
     get_employee_wfh_requests,
+    get_hr_awaiting_manager_wfh,
     get_pending_wfh as get_pending_wfh_service,
     review_wfh as review_wfh_service,
 )
@@ -39,6 +40,15 @@ def get_pending_wfh(
     current_emp: Employee = Depends(get_current_employee),
 ):
     return get_pending_wfh_service(session, current_user, current_emp)
+
+
+@router.get("/hr-tracking", response_model=list[WFHResponse])
+def get_hr_tracking_wfh(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(require_roles(["HR"])),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    return get_hr_awaiting_manager_wfh(session, current_user, current_emp)
 
 
 @router.post("/{wfh_id}/review", response_model=WFHResponse)

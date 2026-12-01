@@ -1,6 +1,12 @@
-from pydantic import BaseModel, EmailStr, ConfigDict, Field, model_validator
-from datetime import date
+from pydantic import BaseModel, EmailStr, ConfigDict, Field, field_validator, model_validator
+from datetime import date, datetime
 from typing import Optional
+
+
+def _empty_to_none(v):
+    if isinstance(v, str) and not v.strip():
+        return None
+    return v
 
 
 class EmployeeCreate(BaseModel):
@@ -9,17 +15,27 @@ class EmployeeCreate(BaseModel):
     firstname: str
     lastname: str
     email: EmailStr
+    personal_email: Optional[EmailStr] = None
     password: str = Field(min_length=6, max_length=72)
     role: Optional[str] = None
     leadership_title: Optional[str] = None
     phone: Optional[str] = None
     date_of_birth: Optional[date] = None
+    graduation: Optional[str] = None
+    work_mode: Optional[str] = None
+    location: Optional[str] = None
     joining_date: date
     department_id: Optional[int] = None
     designation_id: Optional[int] = None
     manager_id: Optional[int] = None
+    hr_id: Optional[int] = None
     shift_id: Optional[int] = None
     employee_status: str = "active"
+
+    @field_validator("personal_email", "phone", "graduation", "work_mode", "location", "date_of_birth", mode="before")
+    @classmethod
+    def normalize_optional(cls, v):
+        return _empty_to_none(v)
 
     @model_validator(mode="before")
     @classmethod
@@ -35,16 +51,42 @@ class EmployeeUpdate(BaseModel):
     firstname: Optional[str] = None
     lastname: Optional[str] = None
     email: Optional[EmailStr] = None
+    personal_email: Optional[EmailStr] = None
     phone: Optional[str] = None
     date_of_birth: Optional[date] = None
+    graduation: Optional[str] = None
+    work_mode: Optional[str] = None
+    location: Optional[str] = None
     joining_date: Optional[date] = None
     role: Optional[str] = None
     leadership_title: Optional[str] = None
     department_id: Optional[int] = None
     designation_id: Optional[int] = None
     manager_id: Optional[int] = None
+    hr_id: Optional[int] = None
     shift_id: Optional[int] = None
     employee_status: Optional[str] = None
+
+    @field_validator("personal_email", "phone", "graduation", "work_mode", "location", "date_of_birth", mode="before")
+    @classmethod
+    def normalize_optional(cls, v):
+        return _empty_to_none(v)
+
+
+class EmployeePersonalDetailsUpdate(BaseModel):
+    firstname: Optional[str] = None
+    lastname: Optional[str] = None
+    personal_email: Optional[EmailStr] = None
+    phone: Optional[str] = None
+    date_of_birth: Optional[date] = None
+    graduation: Optional[str] = None
+    work_mode: Optional[str] = None
+    location: Optional[str] = None
+
+    @field_validator("personal_email", "phone", "graduation", "work_mode", "location", "date_of_birth", mode="before")
+    @classmethod
+    def normalize_optional(cls, v):
+        return _empty_to_none(v)
 
 
 class EmployeeHRAssignment(BaseModel):
@@ -53,6 +95,7 @@ class EmployeeHRAssignment(BaseModel):
     department_id: Optional[int] = None
     designation_id: Optional[int] = None
     manager_id: Optional[int] = None
+    hr_id: Optional[int] = None
 
 
 class EmployeeResponse(BaseModel):
@@ -62,17 +105,24 @@ class EmployeeResponse(BaseModel):
     firstname: str
     lastname: str
     email: EmailStr
+    personal_email: Optional[str] = None
     phone: Optional[str] = None
     date_of_birth: Optional[date] = None
+    graduation: Optional[str] = None
+    work_mode: str = "On-site"
+    location: Optional[str] = None
     joining_date: date
     department_id: Optional[int] = None
     designation_id: Optional[int] = None
     manager_id: Optional[int] = None
+    hr_id: Optional[int] = None
     shift_id: Optional[int] = None
     department_name: Optional[str] = None
     designation_title: Optional[str] = None
     manager_name: Optional[str] = None
     manager_email: Optional[str] = None
+    hr_name: Optional[str] = None
+    hr_email: Optional[str] = None
     shift_name: Optional[str] = None
     role: Optional[str] = None
     leadership_title: Optional[str] = None
@@ -91,4 +141,62 @@ class EmployeeDirectoryItem(BaseModel):
     role: str
     manager_name: Optional[str] = None
     manager_email: Optional[str] = None
+    hr_name: Optional[str] = None
+    hr_email: Optional[str] = None
     profile_pic: Optional[str] = None
+
+
+class OrganizationDirectoryItem(BaseModel):
+    id: int
+    employee_code: str
+    name: str
+    email: EmailStr
+    role: str
+    leadership_title: Optional[str] = None
+    department_id: Optional[int] = None
+    department_name: Optional[str] = None
+    designation_title: Optional[str] = None
+    manager_id: Optional[int] = None
+    manager_name: Optional[str] = None
+    location: Optional[str] = None
+    work_mode: str = "On-site"
+    profile_pic: Optional[str] = None
+
+
+class OrganizationTreeNode(BaseModel):
+    id: int
+    employee_code: str
+    name: str
+    email: EmailStr
+    role: str
+    leadership_title: Optional[str] = None
+    department_id: Optional[int] = None
+    department_name: Optional[str] = None
+    designation_title: Optional[str] = None
+    manager_id: Optional[int] = None
+    location: Optional[str] = None
+    work_mode: str = "On-site"
+    profile_pic: Optional[str] = None
+    direct_reports_count: int = 0
+    children: list["OrganizationTreeNode"] = []
+
+
+class OrganizationTreeResponse(BaseModel):
+    total_employees: int
+    roots: list[OrganizationTreeNode]
+
+
+OrganizationTreeNode.model_rebuild()
+
+
+class EmployeeDocumentResponse(BaseModel):
+    id: int
+    employee_id: int
+    document_type: str
+    document_number: Optional[str] = None
+    title: Optional[str] = None
+    file_url: str
+    original_filename: Optional[str] = None
+    uploaded_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

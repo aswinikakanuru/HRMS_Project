@@ -6,19 +6,26 @@ from sqlmodel import Session, select
 
 from models.department import Department
 from models.designation import Designation
+from models.document import EmployeeDocument
 from models.employee import Employee
 from models.shift import Shift
 from models.user import User
 from schemas.employee import (
     EmployeeCreate,
     EmployeeDirectoryItem,
+    EmployeeDocumentResponse,
     EmployeeHRAssignment,
+    EmployeePersonalDetailsUpdate,
     EmployeeResponse,
     EmployeeUpdate,
+    OrganizationDirectoryItem,
+    OrganizationTreeNode,
+    OrganizationTreeResponse,
 )
 from services.approval_service import get_visible_employee_ids
 
 AVATAR_UPLOAD_DIR = os.path.join("frontend", "uploads", "avatars")
+DOCUMENT_UPLOAD_DIR = os.path.join("frontend", "uploads", "documents")
 ALLOWED_IMAGE_TYPES = {
     "image/jpeg": "jpg",
     "image/jpg": "jpg",
@@ -26,13 +33,47 @@ ALLOWED_IMAGE_TYPES = {
     "image/webp": "webp",
     "image/gif": "gif",
 }
+ALLOWED_DOCUMENT_TYPES = {
+    "application/pdf": "pdf",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+}
 MAX_AVATAR_BYTES = 5 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
+WORK_MODE_MAP = {
+    "on-site": "On-site",
+    "onsite": "On-site",
+    "on site": "On-site",
+    "wfo": "On-site",
+    "office": "On-site",
+    "ofc": "On-site",
+    "work from office": "On-site",
+    "hybrid": "Hybrid",
+    "remote": "Remote",
+    "wfh": "Remote",
+    "work from home": "Remote",
+}
+
+
+def normalize_work_mode(raw: Optional[str]) -> str:
+    if not raw or not str(raw).strip():
+        return "On-site"
+    key = str(raw).strip().lower()
+    if key not in WORK_MODE_MAP:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid work mode. Allowed values: On-site, Hybrid, Remote.",
+        )
+    return WORK_MODE_MAP[key]
 
 
 def format_employee(session: Session, emp: Employee) -> EmployeeResponse:
     dept = session.get(Department, emp.department_id) if emp.department_id else None
     desig = session.get(Designation, emp.designation_id) if emp.designation_id else None
     mgr = session.get(Employee, emp.manager_id) if emp.manager_id else None
+    hr_emp = session.get(Employee, emp.hr_id) if emp.hr_id else None
     shift = session.get(Shift, emp.shift_id) if emp.shift_id else None
     user = session.get(User, emp.user_id) if emp.user_id else None
 
@@ -43,17 +84,24 @@ def format_employee(session: Session, emp: Employee) -> EmployeeResponse:
         firstname=emp.firstname,
         lastname=emp.lastname,
         email=emp.email,
+        personal_email=emp.personal_email,
         phone=emp.phone,
         date_of_birth=emp.date_of_birth,
+        graduation=emp.graduation,
+        work_mode=normalize_work_mode(getattr(emp, "work_mode", None)),
+        location=getattr(emp, "location", None),
         joining_date=emp.joining_date,
         department_id=emp.department_id,
         designation_id=emp.designation_id,
         manager_id=emp.manager_id,
+        hr_id=emp.hr_id,
         shift_id=emp.shift_id,
         department_name=dept.name if dept else None,
         designation_title=desig.title if desig else None,
         manager_name=f"{mgr.firstname} {mgr.lastname}".strip() if mgr else None,
         manager_email=mgr.email if mgr else None,
+        hr_name=f"{hr_emp.firstname} {hr_emp.lastname}".strip() if hr_emp else None,
+        hr_email=hr_emp.email if hr_emp else None,
         shift_name=shift.name if shift else "General Shift",
         role=user.role if user else "Employee",
         leadership_title=user.leadership_title if user else None,
@@ -72,10 +120,11 @@ def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeRespo
         or emp_data.designation_id is not None
         or emp_data.department_id is not None
         or emp_data.manager_id is not None
+        or emp_data.hr_id is not None
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin can only create employees with email and one-time password. Only HR can assign role, designation, and reporting manager.",
+            detail="Admin can only create employees with email and one-time password. Only HR can assign role, designation, reporting manager, and individual HR.",
         )
 
     clean_email = emp_data.email.strip().lower()
@@ -114,12 +163,17 @@ def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeRespo
         firstname=emp_data.firstname.strip(),
         lastname=emp_data.lastname.strip(),
         email=clean_email,
-        phone=emp_data.phone,
+        personal_email=emp_data.personal_email.strip().lower() if emp_data.personal_email else None,
+        phone=emp_data.phone.strip() if emp_data.phone else None,
         date_of_birth=emp_data.date_of_birth,
+        graduation=emp_data.graduation.strip() if emp_data.graduation else None,
+        work_mode=normalize_work_mode(emp_data.work_mode),
+        location=emp_data.location.strip() if emp_data.location else None,
         joining_date=emp_data.joining_date,
         department_id=None,
         designation_id=None,
         manager_id=None,
+        hr_id=None,
         shift_id=shift_id,
         employee_status=emp_data.employee_status,
     )
@@ -173,6 +227,9 @@ def get_scoped_employees(
             or term in (item.department_name or "").lower()
             or term in (item.designation_title or "").lower()
             or term in (item.manager_name or "").lower()
+            or term in (item.hr_name or "").lower()
+            or term in (item.personal_email or "").lower()
+            or term in (item.graduation or "").lower()
             or term in (item.role or "").lower()
         ]
 
@@ -199,11 +256,11 @@ def get_employee_by_user_id(session: Session, user_id: int) -> Employee:
 
 
 ALLOWED_ROLES = {"Employee", "Manager", "HR", "Admin", "Leadership"}
-HR_ASSIGNMENT_FIELDS = {"role", "leadership_title", "department_id", "designation_id", "manager_id"}
+HR_ASSIGNMENT_FIELDS = {"role", "leadership_title", "department_id", "designation_id", "manager_id", "hr_id"}
 
 
 def assign_employee_by_hr(session: Session, employee_id: int, assign_data: EmployeeHRAssignment) -> EmployeeResponse:
-    """HR-only assignment of role, leadership title, department, designation, and reporting manager."""
+    """HR-only assignment of role, leadership title, department, designation, reporting manager, and individual HR."""
     emp = session.get(Employee, employee_id)
     if not emp:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Employee not found")
@@ -243,6 +300,24 @@ def assign_employee_by_hr(session: Session, employee_id: int, assign_data: Emplo
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reporting manager not found")
         emp.manager_id = assign_data.manager_id
 
+    if "hr_id" in fields_set:
+        if assign_data.hr_id is not None:
+            if assign_data.hr_id == emp.id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Employee cannot be their own individual HR",
+                )
+            hr_emp = session.get(Employee, assign_data.hr_id)
+            if not hr_emp:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assigned HR employee not found")
+            hr_user = session.get(User, hr_emp.user_id) if hr_emp.user_id else None
+            if not hr_user or hr_user.role != "HR":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Selected individual HR must have the HR role",
+                )
+        emp.hr_id = assign_data.hr_id
+
     if "role" in fields_set or "leadership_title" in fields_set:
         user = session.get(User, emp.user_id) if emp.user_id else None
         if not user:
@@ -261,6 +336,8 @@ def assign_employee_by_hr(session: Session, employee_id: int, assign_data: Emplo
                 user.leadership_title = "Director"
         else:
             user.leadership_title = None
+        if user.role == "HR":
+            emp.hr_id = None
         session.add(user)
 
     session.add(emp)
@@ -291,8 +368,12 @@ def update_employee(
             )
         update_dict = emp_data.model_dump(exclude_unset=True)
         for key, value in update_dict.items():
-            if key == "email" and value:
+            if key in ("email", "personal_email") and value:
                 value = value.strip().lower()
+            elif key == "work_mode":
+                value = normalize_work_mode(value)
+            elif key in ("phone", "graduation", "location", "firstname", "lastname") and isinstance(value, str):
+                value = value.strip() or None if key in ("phone", "graduation", "location") else value.strip()
             setattr(emp, key, value)
         if emp.user_id and ({"firstname", "lastname", "email"} & fields_set):
             user = session.get(User, emp.user_id)
@@ -320,6 +401,42 @@ def update_employee(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Operation not permitted.",
     )
+
+
+def update_my_personal_details(
+    session: Session,
+    emp: Employee,
+    data: EmployeePersonalDetailsUpdate,
+) -> EmployeeResponse:
+    """Allow any logged-in employee to update their own personal details shown on the Home page."""
+    fields_set = set(data.model_fields_set)
+    if "firstname" in fields_set and data.firstname is not None and data.firstname.strip():
+        emp.firstname = data.firstname.strip()
+    if "lastname" in fields_set and data.lastname is not None:
+        emp.lastname = data.lastname.strip()
+    if "personal_email" in fields_set:
+        emp.personal_email = data.personal_email.strip().lower() if data.personal_email else None
+    if "phone" in fields_set:
+        emp.phone = data.phone.strip() if data.phone else None
+    if "date_of_birth" in fields_set:
+        emp.date_of_birth = data.date_of_birth
+    if "graduation" in fields_set:
+        emp.graduation = data.graduation.strip() if data.graduation else None
+    if "work_mode" in fields_set:
+        emp.work_mode = normalize_work_mode(data.work_mode)
+    if "location" in fields_set:
+        emp.location = data.location.strip() if data.location else None
+
+    if emp.user_id and ({"firstname", "lastname"} & fields_set):
+        user = session.get(User, emp.user_id)
+        if user:
+            user.name = f"{emp.firstname} {emp.lastname}".strip()
+            session.add(user)
+
+    session.add(emp)
+    session.commit()
+    session.refresh(emp)
+    return format_employee(session, emp)
 
 
 def _delete_local_avatar(pic_url: Optional[str]) -> None:
@@ -383,6 +500,102 @@ def remove_my_profile_pic(session: Session, emp: Employee) -> EmployeeResponse:
     return format_employee(session, emp)
 
 
+def _delete_local_document(file_url: Optional[str]) -> None:
+    if not file_url or not file_url.startswith("/static/uploads/documents/"):
+        return
+    fname = os.path.basename(file_url)
+    fpath = os.path.join(DOCUMENT_UPLOAD_DIR, fname)
+    if os.path.isfile(fpath):
+        try:
+            os.remove(fpath)
+        except OSError:
+            pass
+
+
+def _normalize_doc_type(raw_type: Optional[str]) -> str:
+    val = (raw_type or "").strip()
+    if not val:
+        return "Other"
+    low = val.lower()
+    if low in {"adhaar", "aadhaar", "aadhar", "aadhaar card", "aadhar card"}:
+        return "Aadhaar"
+    if low in {"pan", "pan card"}:
+        return "PAN"
+    return val
+
+
+def list_employee_documents(session: Session, employee_id: int) -> list[EmployeeDocumentResponse]:
+    """List optional uploaded documents (Aadhaar, PAN, etc.) for an employee."""
+    rows = session.exec(
+        select(EmployeeDocument)
+        .where(EmployeeDocument.employee_id == employee_id)
+        .order_by(EmployeeDocument.uploaded_at.desc(), EmployeeDocument.id.desc())
+    ).all()
+    return [EmployeeDocumentResponse.model_validate(r) for r in rows]
+
+
+def upload_my_document(
+    session: Session,
+    emp: Employee,
+    document_type: Optional[str],
+    file_bytes: bytes,
+    content_type: str,
+    filename: Optional[str] = None,
+    document_number: Optional[str] = None,
+    title: Optional[str] = None,
+) -> EmployeeDocumentResponse:
+    """Upload an optional document (Aadhaar, PAN, etc.) for the signed-in employee."""
+    if not file_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty document file")
+    if len(file_bytes) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Document size must be 10 MB or less")
+
+    ctype = (content_type or "").lower().split(";")[0].strip()
+    ext = ALLOWED_DOCUMENT_TYPES.get(ctype)
+    if not ext and filename:
+        raw_ext = os.path.splitext(filename)[1].lstrip(".").lower()
+        if raw_ext in {"pdf", "jpg", "jpeg", "png", "webp"}:
+            ext = "jpg" if raw_ext == "jpeg" else raw_ext
+    if not ext:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported document format. Please upload PDF, PNG, JPG, or WEBP.",
+        )
+
+    os.makedirs(DOCUMENT_UPLOAD_DIR, exist_ok=True)
+    new_name = f"doc_{emp.id}_{uuid.uuid4().hex[:8]}.{ext}"
+    with open(os.path.join(DOCUMENT_UPLOAD_DIR, new_name), "wb") as f:
+        f.write(file_bytes)
+
+    clean_type = _normalize_doc_type(document_type)
+    doc = EmployeeDocument(
+        employee_id=emp.id,
+        document_type=clean_type,
+        document_number=document_number.strip() if document_number and document_number.strip() else None,
+        title=title.strip() if title and title.strip() else clean_type,
+        file_url=f"/static/uploads/documents/{new_name}",
+        original_filename=os.path.basename(filename) if filename else new_name,
+    )
+    session.add(doc)
+    session.commit()
+    session.refresh(doc)
+    return EmployeeDocumentResponse.model_validate(doc)
+
+
+def delete_my_document(session: Session, emp: Employee, doc_id: int) -> dict:
+    """Delete an optional uploaded document owned by the signed-in employee."""
+    doc = session.get(EmployeeDocument, doc_id)
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if doc.employee_id != emp.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only delete your own documents.")
+
+    _delete_local_document(doc.file_url)
+    session.delete(doc)
+    session.commit()
+    return {"message": f"Deleted {doc.document_type} document."}
+
+
 def search_company_directory(session: Session, q: Optional[str] = None) -> list[EmployeeDirectoryItem]:
     """Company-wide read-only people lookup returning name, email, role, emp ID, and reporting manager details."""
     emps = session.exec(select(Employee).order_by(Employee.firstname, Employee.lastname)).all()
@@ -395,6 +608,7 @@ def search_company_directory(session: Session, q: Optional[str] = None) -> list[
             continue
         u = user_map.get(e.user_id) if e.user_id else None
         mgr = emp_map.get(e.manager_id) if e.manager_id else None
+        hr_emp = emp_map.get(e.hr_id) if e.hr_id else None
         role_label = u.leadership_title if (u and u.leadership_title) else (u.role if u else "Employee")
         items.append(
             EmployeeDirectoryItem(
@@ -405,6 +619,8 @@ def search_company_directory(session: Session, q: Optional[str] = None) -> list[
                 role=role_label,
                 manager_name=f"{mgr.firstname} {mgr.lastname}".strip() if mgr else None,
                 manager_email=mgr.email if mgr else None,
+                hr_name=f"{hr_emp.firstname} {hr_emp.lastname}".strip() if hr_emp else None,
+                hr_email=hr_emp.email if hr_emp else None,
                 profile_pic=e.profile_pic,
             )
         )
@@ -416,6 +632,144 @@ def search_company_directory(session: Session, q: Optional[str] = None) -> list[
             if term in it.name.lower()
         ]
     return items
+
+
+def _build_org_context(session: Session):
+    emps = session.exec(select(Employee).order_by(Employee.firstname, Employee.lastname)).all()
+    active_emps = [e for e in emps if (e.employee_status or "active").lower() == "active"]
+    emp_map = {e.id: e for e in active_emps}
+    user_map = {u.id: u for u in session.exec(select(User)).all()}
+    dept_map = {d.id: d.name for d in session.exec(select(Department)).all()}
+    desig_map = {d.id: d.title for d in session.exec(select(Designation)).all()}
+    return active_emps, emp_map, user_map, dept_map, desig_map
+
+
+def get_organization_directory(
+    session: Session,
+    q: Optional[str] = None,
+    department_id: Optional[int] = None,
+    work_mode: Optional[str] = None,
+) -> list[OrganizationDirectoryItem]:
+    """Organization-wide Employee Directory with department and work mode filters."""
+    active_emps, emp_map, user_map, dept_map, desig_map = _build_org_context(session)
+    target_mode = normalize_work_mode(work_mode) if (work_mode and work_mode.strip()) else None
+
+    items: list[OrganizationDirectoryItem] = []
+    for e in active_emps:
+        if department_id is not None and e.department_id != department_id:
+            continue
+        mode_val = normalize_work_mode(getattr(e, "work_mode", None))
+        if target_mode is not None and mode_val != target_mode:
+            continue
+
+        u = user_map.get(e.user_id) if e.user_id else None
+        mgr = emp_map.get(e.manager_id) if e.manager_id else None
+        dept_name = dept_map.get(e.department_id) if e.department_id else None
+        desig_title = desig_map.get(e.designation_id) if e.designation_id else None
+
+        item = OrganizationDirectoryItem(
+            id=e.id,
+            employee_code=e.employee_code,
+            name=f"{e.firstname} {e.lastname}".strip(),
+            email=e.email,
+            role=u.role if u else "Employee",
+            leadership_title=u.leadership_title if u else None,
+            department_id=e.department_id,
+            department_name=dept_name,
+            designation_title=desig_title,
+            manager_id=e.manager_id,
+            manager_name=f"{mgr.firstname} {mgr.lastname}".strip() if mgr else None,
+            location=getattr(e, "location", None),
+            work_mode=mode_val,
+            profile_pic=e.profile_pic,
+        )
+        items.append(item)
+
+    if q and q.strip():
+        term = q.strip().lower()
+        items = [
+            it for it in items
+            if term in it.name.lower()
+            or term in it.email.lower()
+            or term in (it.employee_code or "").lower()
+            or term in (it.department_name or "").lower()
+            or term in (it.designation_title or "").lower()
+            or term in (it.location or "").lower()
+            or term in (it.work_mode or "").lower()
+            or term in (it.leadership_title or it.role or "").lower()
+        ]
+    return items
+
+
+def get_organization_tree(
+    session: Session,
+    department_id: Optional[int] = None,
+) -> OrganizationTreeResponse:
+    """Build company-wide hierarchical Organization Tree based on reporting manager links."""
+    active_emps, _, user_map, dept_map, desig_map = _build_org_context(session)
+    filtered = [
+        e for e in active_emps
+        if department_id is None or e.department_id == department_id
+    ]
+    scoped_ids = {e.id for e in filtered}
+    children_map: dict[Optional[int], list[Employee]] = {}
+
+    for e in filtered:
+        parent_id = e.manager_id if (e.manager_id in scoped_ids and e.manager_id != e.id) else None
+        children_map.setdefault(parent_id, []).append(e)
+
+    def _sort_key(emp_obj: Employee):
+        u = user_map.get(emp_obj.user_id) if emp_obj.user_id else None
+        role_val = u.role if u else "Employee"
+        lead_val = (u.leadership_title or "").lower() if u else ""
+        rank = 5
+        if role_val == "Leadership" and "ceo" in lead_val:
+            rank = 0
+        elif role_val == "Leadership":
+            rank = 1
+        elif role_val == "Admin":
+            rank = 2
+        elif role_val == "HR":
+            rank = 3
+        elif role_val == "Manager":
+            rank = 4
+        return (rank, f"{emp_obj.firstname} {emp_obj.lastname}".lower())
+
+    visited: set[int] = set()
+
+    def _build_node(emp_obj: Employee) -> OrganizationTreeNode:
+        visited.add(emp_obj.id)
+        u = user_map.get(emp_obj.user_id) if emp_obj.user_id else None
+        raw_children = sorted(children_map.get(emp_obj.id, []), key=_sort_key)
+        child_nodes = [_build_node(ch) for ch in raw_children if ch.id not in visited]
+        return OrganizationTreeNode(
+            id=emp_obj.id,
+            employee_code=emp_obj.employee_code,
+            name=f"{emp_obj.firstname} {emp_obj.lastname}".strip(),
+            email=emp_obj.email,
+            role=u.role if u else "Employee",
+            leadership_title=u.leadership_title if u else None,
+            department_id=emp_obj.department_id,
+            department_name=dept_map.get(emp_obj.department_id) if emp_obj.department_id else None,
+            designation_title=desig_map.get(emp_obj.designation_id) if emp_obj.designation_id else None,
+            manager_id=emp_obj.manager_id,
+            location=getattr(emp_obj, "location", None),
+            work_mode=normalize_work_mode(getattr(emp_obj, "work_mode", None)),
+            profile_pic=emp_obj.profile_pic,
+            direct_reports_count=len(child_nodes),
+            children=child_nodes,
+        )
+
+    roots: list[OrganizationTreeNode] = []
+    for root_emp in sorted(children_map.get(None, []), key=_sort_key):
+        if root_emp.id not in visited:
+            roots.append(_build_node(root_emp))
+    # Any cycle remnants become top-level fallback roots
+    for emp_obj in sorted(filtered, key=_sort_key):
+        if emp_obj.id not in visited:
+            roots.append(_build_node(emp_obj))
+
+    return OrganizationTreeResponse(total_employees=len(filtered), roots=roots)
 
 
 def delete_employee(session: Session, employee_id: int, current_user: User) -> dict:
@@ -439,9 +793,12 @@ def delete_employee(session: Session, employee_id: int, current_user: User) -> d
             detail="You cannot delete your own active Admin account.",
         )
 
-    # Clear reporting manager pointers from any direct reports
+    # Clear reporting manager & individual HR pointers from any employees referencing this profile
     for sub in session.exec(select(Employee).where(Employee.manager_id == emp.id)).all():
         sub.manager_id = None
+        session.add(sub)
+    for sub in session.exec(select(Employee).where(Employee.hr_id == emp.id)).all():
+        sub.hr_id = None
         session.add(sub)
     session.commit()
 
@@ -455,6 +812,14 @@ def delete_employee(session: Session, employee_id: int, current_user: User) -> d
     if emp.user_id:
         for la in session.exec(select(LeaveApproval).where(LeaveApproval.approver_user_id == emp.user_id)).all():
             session.delete(la)
+
+    for doc_row in session.exec(select(EmployeeDocument).where(EmployeeDocument.employee_id == emp.id)).all():
+        _delete_local_document(doc_row.file_url)
+        session.delete(doc_row)
+
+    for hd in session.exec(select(HelpDeskTicket).where(HelpDeskTicket.assigned_to_employee_id == emp.id)).all():
+        hd.assigned_to_employee_id = None
+        session.add(hd)
 
     for model in (Attendance, LeaveRequest, WFHRequest, RegularisationRequest, OvertimeRequest, HelpDeskTicket):
         for row in session.exec(select(model).where(model.employee_id == emp.id)).all():

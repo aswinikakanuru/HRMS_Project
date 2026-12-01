@@ -13,6 +13,7 @@ from models.holiday import Holiday
 from models.regularisation_request import RegularisationRequest
 from models.overtime_request import OvertimeRequest
 from models.helpdesk import HelpDeskTicket
+from models.document import EmployeeDocument
 
 __all__ = [
     "User",
@@ -30,4 +31,5 @@ __all__ = [
     "RegularisationRequest",
     "OvertimeRequest",
     "HelpDeskTicket",
+    "EmployeeDocument",
 ]

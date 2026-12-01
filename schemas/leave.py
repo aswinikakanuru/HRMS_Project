@@ -39,6 +39,10 @@ class LeaveResponse(BaseModel):
     employee_code: Optional[str] = None
     employee_role: Optional[str] = None
     department_name: Optional[str] = None
+    manager_name: Optional[str] = None
+    manager_email: Optional[str] = None
+    hr_name: Optional[str] = None
+    hr_email: Optional[str] = None
     leave_type_id: int
     leave_type_name: Optional[str] = None
     start_date: date

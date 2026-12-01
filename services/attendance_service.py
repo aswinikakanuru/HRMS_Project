@@ -40,6 +40,13 @@ def get_now_ist() -> datetime:
     return datetime.now(IST)
 
 
+def _to_ist(dt: datetime) -> datetime:
+    """Normalize naive or UTC-aware DB datetimes to IST."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=IST)
+    return dt.astimezone(IST)
+
+
 def _parse_hhmm(hhmm: str) -> tuple[int, int]:
     try:
         parts = hhmm.strip().split(":")
@@ -52,6 +59,13 @@ def format_duration_hm(hours_float: float) -> str:
     total_mins = max(0, int(round(hours_float * 60)))
     hrs, mins = divmod(total_mins, 60)
     return f"{hrs}h {mins:02d}m"
+
+
+def format_hms(total_seconds: int) -> str:
+    secs = max(0, int(total_seconds))
+    hrs, rem = divmod(secs, 3600)
+    mins, s = divmod(rem, 60)
+    return f"{hrs}h {mins:02d}m {s:02d}s"
 
 
 def evaluate_shift_rules(
@@ -71,7 +85,7 @@ def evaluate_shift_rules(
     sh, sm = _parse_hhmm(start_str)
     eh, em = _parse_hhmm(end_str)
 
-    p_in = check_in if check_in.tzinfo else check_in.replace(tzinfo=IST)
+    p_in = _to_ist(check_in)
     shift_start_dt = p_in.replace(hour=sh, minute=sm, second=0, microsecond=0)
     shift_end_dt = p_in.replace(hour=eh, minute=em, second=0, microsecond=0)
     if shift_end_dt <= shift_start_dt:
@@ -79,10 +93,13 @@ def evaluate_shift_rules(
 
     is_late = False
     late_minutes = 0
-    diff_in_mins = int((p_in - shift_start_dt).total_seconds() // 60)
-    if diff_in_mins > grace_mins:
+    late_seconds = 0
+    diff_in_secs = int((p_in - shift_start_dt).total_seconds())
+    grace_secs = grace_mins * 60
+    if diff_in_secs > grace_secs:
         is_late = True
-        late_minutes = diff_in_mins
+        late_seconds = diff_in_secs
+        late_minutes = diff_in_secs // 60
 
     is_early_out = False
     early_out_minutes = 0
@@ -90,7 +107,7 @@ def evaluate_shift_rules(
     detected_ot_hours = 0.0
 
     if check_out is not None:
-        p_out = check_out if check_out.tzinfo else check_out.replace(tzinfo=IST)
+        p_out = _to_ist(check_out)
         work_hours = round(max(0.0, (p_out - p_in).total_seconds() / 3600.0), 2)
 
         diff_out_mins = int((shift_end_dt - p_out).total_seconds() // 60)
@@ -104,6 +121,7 @@ def evaluate_shift_rules(
     return {
         "is_late": is_late,
         "late_minutes": late_minutes,
+        "late_seconds": late_seconds,
         "is_early_out": is_early_out,
         "early_out_minutes": early_out_minutes,
         "work_hours": work_hours,
@@ -135,16 +153,18 @@ def _format_attendance(session: Session, att: Attendance) -> AttendanceResponse:
 
     calc_hours = att.work_hours or 0.0
     if att.check_in and att.check_out and calc_hours == 0.0:
-        p_in = att.check_in if att.check_in.tzinfo else att.check_in.replace(tzinfo=IST)
-        p_out = att.check_out if att.check_out.tzinfo else att.check_out.replace(tzinfo=IST)
+        p_in = _to_ist(att.check_in)
+        p_out = _to_ist(att.check_out)
         calc_hours = round(max(0.0, (p_out - p_in).total_seconds() / 3600.0), 2)
 
     is_late = bool(att.is_late)
     late_minutes = att.late_minutes or 0
-    if att.check_in and shift:
+    late_seconds = getattr(att, "late_seconds", 0) or (late_minutes * 60 if is_late else 0)
+    if att.check_in and shift and not att.is_regularised:
         eval_res = evaluate_shift_rules(shift, att.check_in, att.check_out)
         is_late = eval_res["is_late"]
         late_minutes = eval_res["late_minutes"]
+        late_seconds = eval_res["late_seconds"]
 
     return AttendanceResponse(
         id=att.id,
@@ -161,6 +181,7 @@ def _format_attendance(session: Session, att: Attendance) -> AttendanceResponse:
         status=display_status,
         is_late=is_late,
         late_minutes=late_minutes,
+        late_seconds=late_seconds,
         is_early_out=bool(att.is_early_out),
         early_out_minutes=att.early_out_minutes or 0,
         detected_ot_hours=att.detected_ot_hours or 0.0,
@@ -187,16 +208,16 @@ def clock_in(session: Session, employee_id: int) -> dict:
     if attendance and attendance.check_in:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Already clocked in today at {attendance.check_in.strftime('%I:%M %p')} IST",
+            detail=f"Already clocked in today at {_to_ist(attendance.check_in).strftime('%I:%M:%S %p')} IST",
         )
 
     shift = _get_employee_shift(session, employee_id)
     rules = evaluate_shift_rules(shift, now_ist, None)
-    shift_label = f"{shift.name} ({shift.start_time}-{shift.end_time})" if shift else "09:00-18:00"
+    shift_label = f"{shift.name} ({shift.start_time}-{shift.end_time})" if shift else "09:30-18:00"
     if rules["is_late"]:
-        remarks = f"Late login by {rules['late_minutes']}m at {now_ist.strftime('%I:%M %p')} IST ({shift_label})"
+        remarks = f"Late login by {format_hms(rules['late_seconds'])} at {now_ist.strftime('%I:%M:%S %p')} IST ({shift_label})"
     else:
-        remarks = f"On Time login at {now_ist.strftime('%I:%M %p')} IST ({shift_label})"
+        remarks = f"On Time login at {now_ist.strftime('%I:%M:%S %p')} IST ({shift_label})"
     if rules["deduction_reason"]:
         remarks = f"{remarks} | {rules['deduction_reason']}"
 
@@ -209,6 +230,7 @@ def clock_in(session: Session, employee_id: int) -> dict:
             status=rules["status"],
             is_late=rules["is_late"],
             late_minutes=rules["late_minutes"],
+            late_seconds=rules["late_seconds"],
             deduction_reason=rules["deduction_reason"],
             remarks=remarks,
         )
@@ -219,6 +241,7 @@ def clock_in(session: Session, employee_id: int) -> dict:
         attendance.status = rules["status"]
         attendance.is_late = rules["is_late"]
         attendance.late_minutes = rules["late_minutes"]
+        attendance.late_seconds = rules["late_seconds"]
         attendance.deduction_reason = rules["deduction_reason"]
         attendance.remarks = remarks
 
@@ -245,9 +268,7 @@ def clock_out(session: Session, employee_id: int) -> dict:
         )
 
     shift = session.get(Shift, attendance.shift_id) if attendance.shift_id else _get_employee_shift(session, employee_id)
-    check_in_dt = attendance.check_in
-    if check_in_dt.tzinfo is None:
-        check_in_dt = check_in_dt.replace(tzinfo=IST)
+    check_in_dt = _to_ist(attendance.check_in)
 
     rules = evaluate_shift_rules(shift, check_in_dt, now_ist)
 
@@ -255,6 +276,7 @@ def clock_out(session: Session, employee_id: int) -> dict:
     attendance.work_hours = rules["work_hours"]
     attendance.is_late = rules["is_late"]
     attendance.late_minutes = rules["late_minutes"]
+    attendance.late_seconds = rules["late_seconds"]
     attendance.is_early_out = rules["is_early_out"]
     attendance.early_out_minutes = rules["early_out_minutes"]
     attendance.detected_ot_hours = rules["detected_ot_hours"]
@@ -353,8 +375,8 @@ def export_attendance_csv(session: Session) -> Response:
             r.id,
             r.employee_id,
             r.attendance_date,
-            r.check_in.strftime("%Y-%m-%d %I:%M:%S %p") if r.check_in else "",
-            r.check_out.strftime("%Y-%m-%d %I:%M:%S %p") if r.check_out else "",
+            _to_ist(r.check_in).strftime("%Y-%m-%d %I:%M:%S %p") if r.check_in else "",
+            _to_ist(r.check_out).strftime("%Y-%m-%d %I:%M:%S %p") if r.check_out else "",
             r.work_hours or 0.0,
             r.status,
             r.late_minutes or 0,

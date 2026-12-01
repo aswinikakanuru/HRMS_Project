@@ -8,6 +8,7 @@ from models.user import User
 from models.wfh_request import WFHRequest
 from schemas.wfh import WFHApplyRequest, WFHResponse, WFHReviewRequest
 from services.approval_service import (
+    filter_hr_awaiting_manager,
     filter_pending_for_reviewer,
     get_employee_user,
     get_initial_approval_state,
@@ -20,6 +21,8 @@ def _format_wfh(session: Session, w: WFHRequest) -> WFHResponse:
     emp = session.get(Employee, w.employee_id)
     user = get_employee_user(session, emp)
     dept = session.get(Department, emp.department_id) if emp and emp.department_id else None
+    mgr = session.get(Employee, emp.manager_id) if emp and emp.manager_id else None
+    hr_emp = session.get(Employee, emp.hr_id) if emp and emp.hr_id else None
     return WFHResponse(
         id=w.id,
         employee_id=w.employee_id,
@@ -27,6 +30,10 @@ def _format_wfh(session: Session, w: WFHRequest) -> WFHResponse:
         employee_code=emp.employee_code if emp else None,
         employee_role=user.role if user else "Employee",
         department_name=dept.name if dept else None,
+        manager_name=f"{mgr.firstname} {mgr.lastname}".strip() if mgr else None,
+        manager_email=mgr.email if mgr else None,
+        hr_name=f"{hr_emp.firstname} {hr_emp.lastname}".strip() if hr_emp else None,
+        hr_email=hr_emp.email if hr_emp else None,
         start_date=w.start_date,
         end_date=w.end_date,
         reason=w.reason,
@@ -105,6 +112,18 @@ def get_pending_wfh(
         )
     ).all()
     filtered = filter_pending_for_reviewer(session, rows, reviewer_user, reviewer_emp)
+    return [_format_wfh(session, w) for w in filtered]
+
+
+def get_hr_awaiting_manager_wfh(
+    session: Session,
+    reviewer_user: User,
+    reviewer_emp: Optional[Employee],
+) -> list[WFHResponse]:
+    rows = session.exec(
+        select(WFHRequest).where(WFHRequest.status == "pending_manager")
+    ).all()
+    filtered = filter_hr_awaiting_manager(session, rows, reviewer_user, reviewer_emp)
     return [_format_wfh(session, w) for w in filtered]
 
 

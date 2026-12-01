@@ -5,8 +5,20 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from database import get_session
 from schemas.user import UserCreate, UserResponse
-from schemas.auth import ChangePasswordRequest, LoginRequest, TokenResponse
-from services.auth_service import change_user_password, register_user, login_user
+from schemas.auth import (
+    ChangePasswordRequest,
+    ForgotPasswordRequest,
+    LoginRequest,
+    ResetPasswordRequest,
+    TokenResponse,
+)
+from services.auth_service import (
+    change_user_password,
+    login_user,
+    register_user,
+    request_password_reset,
+    reset_user_password,
+)
 from dependencies.auth import get_current_user, get_current_user_allow_otp, require_roles
 from models.user import User
 
@@ -109,3 +121,27 @@ def change_password(
         new_password=payload.new_password,
     )
     return {"message": "Password changed successfully.", "must_change_password": False}
+
+
+# Forgot Password (request reset code for any active user)
+@router.post("/forgot-password")
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    session: Session = Depends(get_session),
+):
+    return request_password_reset(session=session, email=payload.email)
+
+
+# Reset Password (verify reset code and set a new password)
+@router.post("/reset-password")
+def reset_password(
+    payload: ResetPasswordRequest,
+    session: Session = Depends(get_session),
+):
+    reset_user_password(
+        session=session,
+        email=payload.email,
+        reset_code=payload.reset_code,
+        new_password=payload.new_password,
+    )
+    return {"message": "Password reset successfully. Please sign in with your new password."}

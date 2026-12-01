@@ -34,6 +34,7 @@ class AttendanceResponse(BaseModel):
     status: str
     is_late: bool = False
     late_minutes: int = 0
+    late_seconds: int = 0
     is_early_out: bool = False
     early_out_minutes: int = 0
     detected_ot_hours: float = 0.0
