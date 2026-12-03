@@ -6,7 +6,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 import models  # Ensures all SQLModel tables are registered in metadata
-from database import create_db_tables, check_db_connection
+from sqlmodel import Session
+from database import check_db_connection, create_db_tables, engine
+from services.attendance_service import sync_all_active_employees_today
 
 # Routers
 from routers.auth import router as auth_router
@@ -21,12 +23,15 @@ from routers.notification import router as notification_router
 from routers.dashboard import router as dashboard_router
 from routers.holiday import router as holiday_router
 from routers.helpdesk import router as helpdesk_router
+from routers.engage import router as engage_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     check_db_connection()
     create_db_tables()
+    with Session(engine) as session:
+        sync_all_active_employees_today(session)
     yield
 
 
@@ -58,6 +63,7 @@ app.include_router(notification_router)
 app.include_router(dashboard_router)
 app.include_router(holiday_router)
 app.include_router(helpdesk_router)
+app.include_router(engage_router)
 
 if os.path.exists("frontend"):
     app.mount("/static", StaticFiles(directory="frontend"), name="static")

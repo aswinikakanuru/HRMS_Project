@@ -88,6 +88,7 @@ def format_employee(session: Session, emp: Employee) -> EmployeeResponse:
         phone=emp.phone,
         date_of_birth=emp.date_of_birth,
         graduation=emp.graduation,
+        project_name=getattr(emp, "project_name", None),
         work_mode=normalize_work_mode(getattr(emp, "work_mode", None)),
         location=getattr(emp, "location", None),
         joining_date=emp.joining_date,
@@ -167,6 +168,7 @@ def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeRespo
         phone=emp_data.phone.strip() if emp_data.phone else None,
         date_of_birth=emp_data.date_of_birth,
         graduation=emp_data.graduation.strip() if emp_data.graduation else None,
+        project_name=emp_data.project_name.strip() if emp_data.project_name else None,
         work_mode=normalize_work_mode(emp_data.work_mode),
         location=emp_data.location.strip() if emp_data.location else None,
         joining_date=emp_data.joining_date,
@@ -190,14 +192,15 @@ def get_scoped_employees(
     q: Optional[str] = None,
     department_id: Optional[int] = None,
     manager_id: Optional[int] = None,
+    project: Optional[str] = None,
     scope: str = "auto",
 ) -> list[EmployeeResponse]:
     """
-    List & search employees strictly scoped to assigned hierarchy:
-    - Manager: Only assigned direct reports (+ self)
-    - Employee: Only teammates under same manager (+ self)
-    - Director (non-CEO Leadership): Direct reports + indirect reports + department
-    - CEO / HR / Admin: All departments & managers (or 'assigned' for direct reports)
+    List & search employees strictly scoped to hierarchy & department/project:
+    - Reporting Manager: Strictly self + direct and indirect reportees under them
+    - Employee: Teammates in same Project / Department (+ same manager & self)
+    - Director (non-CEO Leadership): Reporting subtree + department/project
+    - CEO / HR / Admin: All departments & projects (or 'assigned' for direct reports)
     """
     visible_ids = get_visible_employee_ids(session, current_user, current_emp)
 
@@ -217,6 +220,13 @@ def get_scoped_employees(
     emps = session.exec(query.order_by(Employee.firstname, Employee.lastname)).all()
     formatted = [format_employee(session, e) for e in emps]
 
+    if project and project.strip():
+        proj_term = project.strip().lower()
+        formatted = [
+            item for item in formatted
+            if (item.project_name or "").strip().lower() == proj_term
+        ]
+
     if q:
         term = q.strip().lower()
         formatted = [
@@ -225,6 +235,7 @@ def get_scoped_employees(
             or term in (item.employee_code or "").lower()
             or term in (item.email or "").lower()
             or term in (item.department_name or "").lower()
+            or term in (item.project_name or "").lower()
             or term in (item.designation_title or "").lower()
             or term in (item.manager_name or "").lower()
             or term in (item.hr_name or "").lower()
@@ -340,6 +351,9 @@ def assign_employee_by_hr(session: Session, employee_id: int, assign_data: Emplo
             emp.hr_id = None
         session.add(user)
 
+    if "project_name" in fields_set:
+        emp.project_name = assign_data.project_name.strip() if assign_data.project_name else None
+
     session.add(emp)
     session.commit()
     session.refresh(emp)
@@ -372,8 +386,8 @@ def update_employee(
                 value = value.strip().lower()
             elif key == "work_mode":
                 value = normalize_work_mode(value)
-            elif key in ("phone", "graduation", "location", "firstname", "lastname") and isinstance(value, str):
-                value = value.strip() or None if key in ("phone", "graduation", "location") else value.strip()
+            elif key in ("phone", "graduation", "project_name", "location", "firstname", "lastname") and isinstance(value, str):
+                value = value.strip() or None if key in ("phone", "graduation", "project_name", "location") else value.strip()
             setattr(emp, key, value)
         if emp.user_id and ({"firstname", "lastname", "email"} & fields_set):
             user = session.get(User, emp.user_id)
@@ -677,6 +691,7 @@ def get_organization_directory(
             department_id=e.department_id,
             department_name=dept_name,
             designation_title=desig_title,
+            project_name=getattr(e, "project_name", None),
             manager_id=e.manager_id,
             manager_name=f"{mgr.firstname} {mgr.lastname}".strip() if mgr else None,
             location=getattr(e, "location", None),
@@ -775,6 +790,7 @@ def get_organization_tree(
 def delete_employee(session: Session, employee_id: int, current_user: User) -> dict:
     """Admin-only deletion of an employee and their login account + dependent records."""
     from models.attendance import Attendance
+    from models.engage import EngageLike, EngagePollOption, EngagePollVote, EngagePost
     from models.helpdesk import HelpDeskTicket
     from models.leave_approval import LeaveApproval
     from models.leave_request import LeaveRequest
@@ -820,6 +836,21 @@ def delete_employee(session: Session, employee_id: int, current_user: User) -> d
     for hd in session.exec(select(HelpDeskTicket).where(HelpDeskTicket.assigned_to_employee_id == emp.id)).all():
         hd.assigned_to_employee_id = None
         session.add(hd)
+
+    for lk in session.exec(select(EngageLike).where(EngageLike.employee_id == emp.id)).all():
+        session.delete(lk)
+    for vt in session.exec(select(EngagePollVote).where(EngagePollVote.employee_id == emp.id)).all():
+        session.delete(vt)
+    for post in session.exec(
+        select(EngagePost).where((EngagePost.author_employee_id == emp.id) | (EngagePost.praise_recipient_id == emp.id))
+    ).all():
+        for v in session.exec(select(EngagePollVote).where(EngagePollVote.post_id == post.id)).all():
+            session.delete(v)
+        for o in session.exec(select(EngagePollOption).where(EngagePollOption.post_id == post.id)).all():
+            session.delete(o)
+        for lk in session.exec(select(EngageLike).where(EngageLike.post_id == post.id)).all():
+            session.delete(lk)
+        session.delete(post)
 
     for model in (Attendance, LeaveRequest, WFHRequest, RegularisationRequest, OvertimeRequest, HelpDeskTicket):
         for row in session.exec(select(model).where(model.employee_id == emp.id)).all():

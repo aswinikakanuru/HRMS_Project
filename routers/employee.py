@@ -182,9 +182,10 @@ def organization_hierarchy_tree(
 
 @router.get("/", response_model=list[EmployeeResponse])
 def list_employees(
-    q: Optional[str] = Query(None, description="Search employee name, code, email, department, or designation"),
+    q: Optional[str] = Query(None, description="Search employee name, code, email, department, project, or designation"),
     department_id: Optional[int] = Query(None, description="Filter by department"),
     manager_id: Optional[int] = Query(None, description="Filter by reporting manager"),
+    project: Optional[str] = Query(None, description="Filter by project name"),
     scope: str = Query("auto", description="'assigned' or 'all' (CEO/HR/Admin only)"),
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
@@ -197,6 +198,7 @@ def list_employees(
         q=q,
         department_id=department_id,
         manager_id=manager_id,
+        project=project,
         scope=scope,
     )
 

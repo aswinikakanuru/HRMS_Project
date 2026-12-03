@@ -13,8 +13,15 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     body { font-family: 'Plus Jakarta Sans', sans-serif; }
-    .hrms-sidebar { background: linear-gradient(180deg, #0f172a 0%, #1e1b4b 100%); }
-    .hrms-hero { background: linear-gradient(120deg, #1d4ed8 0%, #4338ca 55%, #6d28d9 100%); }
+    .hrms-sidebar { background: var(--hrms-sidebar-bg, linear-gradient(180deg, #0f172a 0%, #1e1b4b 100%)); }
+    .hrms-hero { background: var(--hrms-hero-bg, linear-gradient(120deg, #1d4ed8 0%, #4338ca 55%, #6d28d9 100%)); }
+    body.hrms-dark { background-color: #0f172a; color: #e2e8f0; }
+    body.hrms-dark .bg-slate-50 { background-color: #0f172a; }
+    body.hrms-dark .bg-white { background-color: #1e293b; color: #f1f5f9; border-color: #334155; }
+    body.hrms-dark .text-slate-900, body.hrms-dark .text-slate-800 { color: #f1f5f9; }
+    body.hrms-dark .text-slate-700, body.hrms-dark .text-slate-600 { color: #cbd5e1; }
+    body.hrms-dark .border-slate-200, body.hrms-dark .border-slate-100 { border-color: #334155; }
+    body.hrms-dark .bg-slate-50\/70, body.hrms-dark .bg-slate-100 { background-color: #0f172a; }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-800 antialiased min-h-screen">
@@ -85,6 +92,17 @@ function formatPunctualityLabel(isLate, lateMinutes, lateSeconds) {
   const mins = Math.floor((totalSecs % 3600) / 60);
   const secs = totalSecs % 60;
   return `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s late`;
+}
+
+function formatArrivalLabel(isLate, lateMinutes, lateSeconds) {
+  const totalSecs = (lateSeconds != null && lateSeconds > 0)
+    ? lateSeconds
+    : (lateMinutes && lateMinutes > 0 ? lateMinutes * 60 : 0);
+  if (!isLate || totalSecs <= 0) return 'On Time';
+  const hrs = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
+  return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')} late`;
 }
 
 function isRecordLate(rec) {
@@ -389,6 +407,42 @@ function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [picModalOpen, setPicModalOpen] = useState(false);
   const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [profileMenuSection, setProfileMenuSection] = useState('main');
+  const [prefsModalOpen, setPrefsModalOpen] = useState(false);
+  const [displayMode, setDisplayMode] = useState(() => localStorage.getItem('hrms_display_mode') || 'light');
+  const [themeColor, setThemeColor] = useState(() => localStorage.getItem('hrms_theme_color') || 'indigo');
+  const [homeSubTabRequest, setHomeSubTabRequest] = useState(null);
+
+  useEffect(() => {
+    document.body.classList.toggle('hrms-dark', displayMode === 'dark');
+    localStorage.setItem('hrms_display_mode', displayMode);
+  }, [displayMode]);
+
+  useEffect(() => {
+    const palettes = {
+      indigo: {
+        sidebar: 'linear-gradient(180deg, #0f172a 0%, #1e1b4b 100%)',
+        hero: 'linear-gradient(120deg, #1d4ed8 0%, #4338ca 55%, #6d28d9 100%)',
+      },
+      violet: {
+        sidebar: 'linear-gradient(180deg, #1e1b4b 0%, #3b0764 100%)',
+        hero: 'linear-gradient(120deg, #6d28d9 0%, #7c3aed 55%, #a21caf 100%)',
+      },
+      teal: {
+        sidebar: 'linear-gradient(180deg, #042f2e 0%, #0f172a 100%)',
+        hero: 'linear-gradient(120deg, #0f766e 0%, #0d9488 55%, #0284c7 100%)',
+      },
+      blue: {
+        sidebar: 'linear-gradient(180deg, #0c192c 0%, #172554 100%)',
+        hero: 'linear-gradient(120deg, #1e40af 0%, #2563eb 55%, #0284c7 100%)',
+      },
+    };
+    const pal = palettes[themeColor] || palettes.indigo;
+    document.documentElement.style.setProperty('--hrms-sidebar-bg', pal.sidebar);
+    document.documentElement.style.setProperty('--hrms-hero-bg', pal.hero);
+    localStorage.setItem('hrms_theme_color', themeColor);
+  }, [themeColor]);
 
   const handleEmployeeUpdate = (updatedEmp) => {
     setEmployee(updatedEmp);
@@ -542,22 +596,6 @@ function App() {
             );
           })}
         </nav>
-
-        <div className="p-4 border-t border-white/10">
-          <button type="button" onClick={() => setPicModalOpen(true)} className="w-full flex items-center gap-3 mb-3 text-left group rounded-xl p-1 -m-1 hover:bg-white/5 transition" title="Upload or edit profile photo">
-            <Avatar name={fullName} src={employee?.profile_pic} sizeClass="w-9 h-9 text-xs border border-indigo-400/40" ringClass="bg-indigo-500/40 text-white" />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-white truncate">{fullName}</div>
-              <div className="text-[10px] text-indigo-300 truncate">{roleBadge}</div>
-            </div>
-          </button>
-          <button onClick={() => setPwModalOpen(true)} className="w-full py-2 mb-2 rounded-xl bg-white/10 hover:bg-indigo-500/70 text-white text-xs font-semibold transition">
-            Change Password
-          </button>
-          <button onClick={handleLogout} className="w-full py-2 rounded-xl bg-white/10 hover:bg-rose-500/80 text-white text-xs font-semibold transition">
-            Sign Out
-          </button>
-        </div>
       </aside>
 
       {/* Main Content */}
@@ -574,17 +612,167 @@ function App() {
             <span className="hidden sm:inline-flex items-center px-3 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100">
               {roleBadge}
             </span>
-            <button onClick={() => setActiveTab('notifications')} className="relative p-2 rounded-xl text-slate-500 hover:bg-slate-100 transition">
+            <button onClick={() => setActiveTab('notifications')} className="relative p-2 rounded-xl text-slate-500 hover:bg-slate-100 transition" title="Notifications">
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.9" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
               </svg>
               {unreadNotifsCount > 0 && <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500"></span>}
             </button>
+
+            {/* Top-Right Profile Pic & Keka-Style Profile Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => { setProfileMenuOpen(o => !o); setProfileMenuSection('main'); }}
+                className="flex items-center gap-1.5 p-1 rounded-full hover:bg-slate-100 transition focus:outline-none"
+                title={fullName}
+                aria-label="Profile Menu"
+              >
+                <Avatar name={fullName} src={employee?.profile_pic} sizeClass="w-8 h-8 text-xs border border-indigo-200" />
+              </button>
+
+              {profileMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setProfileMenuOpen(false)}></div>
+                  <div className="absolute right-0 mt-2 w-60 bg-white rounded-2xl shadow-2xl border border-slate-200/90 py-2 z-50 text-xs text-slate-700">
+                    {profileMenuSection === 'main' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('dashboard');
+                            setHomeSubTabRequest({ tab: 'personal', ts: Date.now() });
+                            setProfileMenuOpen(false);
+                          }}
+                          className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-slate-50 text-left font-medium transition"
+                        >
+                          <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                          </svg>
+                          <span>My profile</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setProfileMenuSection('display')}
+                          className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-slate-50 text-left font-medium transition"
+                        >
+                          <span className="flex items-center gap-3">
+                            <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+                            </svg>
+                            <span>Display mode</span>
+                          </span>
+                          <span className="text-slate-400 text-sm">›</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setProfileMenuSection('theme')}
+                          className="w-full px-4 py-2.5 flex items-center justify-between hover:bg-slate-50 text-left font-medium transition"
+                        >
+                          <span className="flex items-center gap-3">
+                            <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01" />
+                            </svg>
+                            <span>Theme color</span>
+                          </span>
+                          <span className="text-slate-400 text-sm">›</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => { setPrefsModalOpen(true); setProfileMenuOpen(false); }}
+                          className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-slate-50 text-left font-medium transition"
+                        >
+                          <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                          </svg>
+                          <span>User preferences</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => { setPwModalOpen(true); setProfileMenuOpen(false); }}
+                          className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-slate-50 text-left font-medium transition"
+                        >
+                          <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+                          </svg>
+                          <span>Change password</span>
+                        </button>
+
+                        <div className="my-1 border-t border-slate-100" />
+
+                        <button
+                          type="button"
+                          onClick={() => { setProfileMenuOpen(false); handleLogout(); }}
+                          className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-rose-50 text-rose-600 text-left font-medium transition"
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
+                          </svg>
+                          <span>Logout</span>
+                        </button>
+                      </>
+                    )}
+
+                    {profileMenuSection === 'display' && (
+                      <div className="px-3 py-1 space-y-1">
+                        <button type="button" onClick={() => setProfileMenuSection('main')} className="text-[11px] text-indigo-600 font-semibold px-1 py-1">‹ Back</button>
+                        <div className="px-1 text-[11px] font-bold text-slate-400 uppercase">Display mode</div>
+                        {[
+                          { id: 'light', label: 'Light' },
+                          { id: 'dark', label: 'Dark' },
+                        ].map(opt => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => { setDisplayMode(opt.id); showToast(`${opt.label} mode enabled`); setProfileMenuOpen(false); }}
+                            className={`w-full px-3 py-2 rounded-xl flex items-center justify-between text-left font-medium ${displayMode === opt.id ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'hover:bg-slate-50'}`}
+                          >
+                            <span>{opt.label}</span>
+                            {displayMode === opt.id && <span>✓</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {profileMenuSection === 'theme' && (
+                      <div className="px-3 py-1 space-y-1">
+                        <button type="button" onClick={() => setProfileMenuSection('main')} className="text-[11px] text-indigo-600 font-semibold px-1 py-1">‹ Back</button>
+                        <div className="px-1 text-[11px] font-bold text-slate-400 uppercase">Theme color</div>
+                        {[
+                          { id: 'indigo', label: 'Indigo', swatch: 'bg-indigo-600' },
+                          { id: 'violet', label: 'Violet', swatch: 'bg-violet-600' },
+                          { id: 'teal', label: 'Teal', swatch: 'bg-teal-600' },
+                          { id: 'blue', label: 'Blue', swatch: 'bg-blue-600' },
+                        ].map(opt => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => { setThemeColor(opt.id); showToast(`${opt.label} theme applied`); setProfileMenuOpen(false); }}
+                            className={`w-full px-3 py-2 rounded-xl flex items-center justify-between text-left font-medium ${themeColor === opt.id ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'hover:bg-slate-50'}`}
+                          >
+                            <span className="flex items-center gap-2.5">
+                              <span className={`w-3.5 h-3.5 rounded-full ${opt.swatch}`} />
+                              <span>{opt.label}</span>
+                            </span>
+                            {themeColor === opt.id && <span>✓</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </header>
 
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-6">
-          {activeTab === 'dashboard' && <DashboardTab user={user} employee={employee} showToast={showToast} setActiveTab={setActiveTab} onOpenPicModal={() => setPicModalOpen(true)} onEmployeeUpdated={handleEmployeeUpdate} />}
+          {activeTab === 'dashboard' && <DashboardTab user={user} employee={employee} showToast={showToast} setActiveTab={setActiveTab} onOpenPicModal={() => setPicModalOpen(true)} onEmployeeUpdated={handleEmployeeUpdate} homeSubTabRequest={homeSubTabRequest} />}
           {activeTab === 'attendance' && <AttendanceTab user={user} employee={employee} isApprover={isApprover} showToast={showToast} />}
           {activeTab === 'leaves' && <LeavesTab user={user} employee={employee} isManager={isApprover} showToast={showToast} />}
           {activeTab === 'wfh' && <WFHTab user={user} employee={employee} isManager={isApprover} showToast={showToast} />}
@@ -611,6 +799,55 @@ function App() {
           onClose={() => setPwModalOpen(false)}
           showToast={showToast}
         />
+      )}
+
+      {prefsModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">User Preferences</h3>
+              <button type="button" onClick={() => setPrefsModalOpen(false)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <div>
+              <label className="font-semibold text-slate-700 block mb-1.5">Display Mode</label>
+              <div className="grid grid-cols-2 gap-2">
+                {['light', 'dark'].map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setDisplayMode(m)}
+                    className={`py-2 rounded-xl border font-semibold capitalize transition ${displayMode === m ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-200 text-slate-600'}`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className="font-semibold text-slate-700 block mb-1.5">Theme Color</label>
+              <div className="grid grid-cols-4 gap-2">
+                {['indigo', 'violet', 'teal', 'blue'].map(c => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setThemeColor(c)}
+                    className={`py-2 rounded-xl border font-semibold capitalize transition ${themeColor === c ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-200 text-slate-600'}`}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pt-1 flex items-center justify-between gap-2">
+              <button type="button" onClick={() => { setPrefsModalOpen(false); setPicModalOpen(true); }} className="px-3.5 py-2 rounded-xl bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100">
+                Edit Profile Photo
+              </button>
+              <button type="button" onClick={() => setPrefsModalOpen(false)} className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold">
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -807,8 +1044,11 @@ function formatShortCelebrationDate(dateStr) {
   return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
-function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal, onEmployeeUpdated }) {
+function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal, onEmployeeUpdated, homeSubTabRequest }) {
   const [homeSubTab, setHomeSubTab] = useState('dashboard');
+  useEffect(() => {
+    if (homeSubTabRequest?.tab) setHomeSubTab(homeSubTabRequest.tab);
+  }, [homeSubTabRequest]);
   const [documents, setDocuments] = useState([]);
   const [docModalOpen, setDocModalOpen] = useState(false);
   const [docType, setDocType] = useState('Aadhaar');
@@ -836,6 +1076,15 @@ function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal,
   const [pWorkMode, setPWorkMode] = useState('On-site');
   const [pLocation, setPLocation] = useState('');
   const [savingPersonal, setSavingPersonal] = useState(false);
+  const [engageTab, setEngageTab] = useState('post');
+  const [engageFeed, setEngageFeed] = useState([]);
+  const [engageFilter, setEngageFilter] = useState('');
+  const [engageContent, setEngageContent] = useState('');
+  const [pollOptions, setPollOptions] = useState(['', '']);
+  const [praiseRecipientId, setPraiseRecipientId] = useState('');
+  const [praiseBadge, setPraiseBadge] = useState('Team Player');
+  const [orgPeople, setOrgPeople] = useState([]);
+  const [postingEngage, setPostingEngage] = useState(false);
   const [clockTime12, setClockTime12] = useState(() =>
     new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
   );
@@ -854,20 +1103,32 @@ function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal,
     } catch {}
   };
 
+  const loadEngageFeed = useCallback(async (typeFilter = engageFilter) => {
+    try {
+      const url = typeFilter ? `/engage/feed?post_type=${encodeURIComponent(typeFilter)}` : '/engage/feed';
+      const rows = await api(url);
+      if (Array.isArray(rows)) setEngageFeed(rows);
+    } catch {}
+  }, [engageFilter]);
+
   const loadData = useCallback(async () => {
     try {
       const celebPromise = api('/dashboard/celebrations').catch(() => ({ birthdays: [], work_anniversaries: [] }));
       if (employee) {
-        const [sum, hist, celeb, docs] = await Promise.all([
+        const [sum, hist, celeb, docs, feed, people] = await Promise.all([
           api('/dashboard/my-summary'),
           api('/dashboard/history'),
           celebPromise,
           api('/employees/me/documents').catch(() => []),
+          api('/engage/feed').catch(() => []),
+          api('/employees/organization/directory').catch(() => []),
         ]);
         setSummary(sum);
         if (hist) setHistData(hist);
         if (celeb) setCelebrations(celeb);
         if (Array.isArray(docs)) setDocuments(docs);
+        if (Array.isArray(feed)) setEngageFeed(feed);
+        if (Array.isArray(people)) setOrgPeople(people);
       } else {
         const celeb = await celebPromise;
         if (celeb) setCelebrations(celeb);
@@ -978,9 +1239,65 @@ function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal,
     }
   };
 
+  const handleCreateEngage = async (e) => {
+    e.preventDefault();
+    if (!engageContent.trim()) return showToast('Please enter a message', 'error');
+    const payload = { post_type: engageTab, content: engageContent.trim() };
+    if (engageTab === 'poll') {
+      const cleanOpts = pollOptions.map(o => o.trim()).filter(Boolean);
+      if (cleanOpts.length < 2) return showToast('Please enter at least 2 poll options', 'error');
+      payload.options = cleanOpts;
+    } else if (engageTab === 'praise') {
+      if (!praiseRecipientId) return showToast('Please select a colleague to praise', 'error');
+      payload.praise_recipient_id = parseInt(praiseRecipientId, 10);
+      payload.praise_badge = praiseBadge;
+    }
+    setPostingEngage(true);
+    try {
+      await api('/engage/posts', 'POST', payload);
+      setEngageContent('');
+      setPollOptions(['', '']);
+      setPraiseRecipientId('');
+      showToast(engageTab === 'poll' ? 'Poll created' : engageTab === 'praise' ? 'Praise sent' : 'Post published');
+      loadEngageFeed(engageFilter);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setPostingEngage(false);
+    }
+  };
+
+  const handleVotePoll = async (postId, optionId) => {
+    try {
+      const updated = await api(`/engage/posts/${postId}/vote`, 'POST', { option_id: optionId });
+      setEngageFeed(prev => prev.map(p => (p.id === postId ? updated : p)));
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleToggleEngageLike = async (postId) => {
+    try {
+      const updated = await api(`/engage/posts/${postId}/like`, 'POST');
+      setEngageFeed(prev => prev.map(p => (p.id === postId ? updated : p)));
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleDeleteEngagePost = async (postId) => {
+    try {
+      await api(`/engage/posts/${postId}`, 'DELETE');
+      setEngageFeed(prev => prev.filter(p => p.id !== postId));
+      showToast('Post removed');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
   if (loading) return <div className="p-12 text-center text-slate-400 text-sm">Loading dashboard...</div>;
 
-  const shiftLabel = shift ? `${formatTime12(shift.start_time)} – ${formatTime12(shift.end_time)}` : '9:30 AM – 6:00 PM';
+  const shiftLabel = shift ? `${formatTime12(shift.start_time)} – ${formatTime12(shift.end_time)}` : '9:30 AM – 6:30 PM';
   const todayStatus = isClockedIn ? 'Present' : 'Absent';
 
   const leaveHist = histData?.leave_history || [];
@@ -1386,6 +1703,235 @@ function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal,
           </div>
         </div>
       </div>
+
+      {/* Post, Poll & Praise (below Birthdays & Work Anniversaries) */}
+      <div className="space-y-4">
+        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+          <div className="px-6 pt-3 border-b border-slate-100 flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-6">
+              {[
+                { id: 'post', label: 'Post' },
+                { id: 'poll', label: 'Poll' },
+                { id: 'praise', label: 'Praise' },
+              ].map(t => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setEngageTab(t.id)}
+                  className={`py-3 text-xs font-bold border-b-2 transition ${
+                    engageTab === t.id
+                      ? 'border-indigo-600 text-indigo-600'
+                      : 'border-transparent text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5 pb-2">
+              {['', 'post', 'poll', 'praise'].map(f => (
+                <button
+                  key={f || 'all'}
+                  type="button"
+                  onClick={() => { setEngageFilter(f); loadEngageFeed(f); }}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
+                    engageFilter === f ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {f ? f.charAt(0).toUpperCase() + f.slice(1) : 'All'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form onSubmit={handleCreateEngage} className="p-5 space-y-3 text-xs">
+            {engageTab === 'praise' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Recognize Colleague</label>
+                  <select
+                    value={praiseRecipientId}
+                    onChange={e => setPraiseRecipientId(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50"
+                  >
+                    <option value="">Select employee...</option>
+                    {orgPeople.filter(p => !employee || p.id !== employee.id).map(p => (
+                      <option key={p.id} value={p.id}>{p.name}{p.department_name ? ` (${p.department_name})` : ''}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Praise Badge</label>
+                  <select
+                    value={praiseBadge}
+                    onChange={e => setPraiseBadge(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50"
+                  >
+                    <option value="Team Player">Team Player</option>
+                    <option value="Star Performer">Star Performer</option>
+                    <option value="Problem Solver">Problem Solver</option>
+                    <option value="Quick Learner">Quick Learner</option>
+                    <option value="Above & Beyond">Above & Beyond</option>
+                    <option value="Customer Hero">Customer Hero</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <textarea
+              rows="2"
+              value={engageContent}
+              onChange={e => setEngageContent(e.target.value)}
+              placeholder={
+                engageTab === 'poll'
+                  ? 'Ask a poll question to your organization...'
+                  : engageTab === 'praise'
+                  ? 'Write a thank you or appreciation note...'
+                  : 'Share a post, announcement, or update...'
+              }
+              className="w-full p-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+
+            {engageTab === 'poll' && (
+              <div className="space-y-2">
+                {pollOptions.map((opt, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={opt}
+                      onChange={e => {
+                        const next = [...pollOptions];
+                        next[idx] = e.target.value;
+                        setPollOptions(next);
+                      }}
+                      placeholder={`Option ${idx + 1}`}
+                      className="flex-1 p-2 rounded-xl border border-slate-200 bg-slate-50"
+                    />
+                    {pollOptions.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() => setPollOptions(pollOptions.filter((_, i) => i !== idx))}
+                        className="px-2.5 py-1.5 rounded-lg text-rose-600 hover:bg-rose-50 font-semibold"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {pollOptions.length < 5 && (
+                  <button
+                    type="button"
+                    onClick={() => setPollOptions([...pollOptions, ''])}
+                    className="text-indigo-600 hover:underline font-semibold"
+                  >
+                    + Add Option
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={postingEngage}
+                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition disabled:opacity-50"
+              >
+                {postingEngage ? 'Publishing...' : engageTab === 'poll' ? 'Create Poll' : engageTab === 'praise' ? 'Send Praise' : 'Publish Post'}
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <div className="space-y-3">
+          {engageFeed.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-xs text-slate-400">
+              No posts, polls, or praises yet. Be the first to share!
+            </div>
+          ) : engageFeed.map(item => (
+            <div key={item.id} className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <Avatar name={item.author_name} src={item.author_profile_pic} sizeClass="w-9 h-9 text-xs" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-slate-900">{item.author_name}</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        item.post_type === 'praise'
+                          ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
+                          : item.post_type === 'poll'
+                          ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        {item.post_type}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {item.author_role}{item.author_department ? ` · ${item.author_department}` : ''} · {item.created_at ? new Date(item.created_at).toLocaleString() : ''}
+                    </div>
+                  </div>
+                </div>
+                {item.can_delete && (
+                  <button type="button" onClick={() => handleDeleteEngagePost(item.id)} className="text-[11px] text-rose-500 hover:text-rose-700 font-semibold">
+                    Delete
+                  </button>
+                )}
+              </div>
+
+              {item.post_type === 'praise' && item.praise_recipient_name && (
+                <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Avatar name={item.praise_recipient_name} src={item.praise_recipient_profile_pic} sizeClass="w-8 h-8 text-[11px]" />
+                    <div className="text-xs">
+                      <span className="text-slate-500">Recognized </span>
+                      <span className="font-bold text-slate-900">{item.praise_recipient_name}</span>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-bold flex-shrink-0">
+                    {item.praise_badge || 'Team Player'}
+                  </span>
+                </div>
+              )}
+
+              <p className="text-xs text-slate-700 whitespace-pre-line leading-relaxed">{item.content}</p>
+
+              {item.post_type === 'poll' && Array.isArray(item.options) && item.options.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  {item.options.map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleVotePoll(item.id, opt.id)}
+                      className={`w-full text-left p-2.5 rounded-xl border text-xs transition relative overflow-hidden ${
+                        opt.selected_by_me ? 'border-indigo-500 bg-indigo-50/60' : 'border-slate-200 hover:border-indigo-300 bg-slate-50/50'
+                      }`}
+                    >
+                      <div
+                        className="absolute inset-y-0 left-0 bg-indigo-100/70 transition-all"
+                        style={{ width: `${opt.percentage || 0}%` }}
+                      />
+                      <div className="relative flex items-center justify-between gap-3">
+                        <span className="font-semibold text-slate-800">{opt.option_text}</span>
+                        <span className="text-[11px] font-bold text-indigo-700">{opt.votes_count} ({opt.percentage}%)</span>
+                      </div>
+                    </button>
+                  ))}
+                  <div className="text-[11px] text-slate-400">Total votes: {item.total_votes || 0}</div>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-100 flex items-center gap-4 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => handleToggleEngageLike(item.id)}
+                  className={`font-semibold transition ${item.liked_by_me ? 'text-rose-600' : 'text-slate-500 hover:text-indigo-600'}`}
+                >
+                  {item.liked_by_me ? '♥ Liked' : '♡ Like'} ({item.likes_count || 0})
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
         </>
       )}
 
@@ -1648,22 +2194,43 @@ function DashboardTab({ user, employee, showToast, setActiveTab, onOpenPicModal,
   );
 }
 
-// 3. ATTENDANCE TAB
+// 3. ATTENDANCE TAB (Keka-Style Timings, Attendance Log & Calendar)
 function AttendanceTab({ user, employee, isApprover, showToast }) {
+  const getIstNowParts = () => {
+    const istDate = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+    return {
+      year: istDate.getFullYear(),
+      month: istDate.getMonth() + 1,
+      dayOfWeek: istDate.getDay(), // 0 Sun .. 6 Sat
+      dateKey: `${istDate.getFullYear()}-${String(istDate.getMonth() + 1).padStart(2, '0')}-${String(istDate.getDate()).padStart(2, '0')}`,
+      displayDate: istDate.toLocaleDateString('en-US', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }),
+    };
+  };
+
+  const initIst = getIstNowParts();
   const [subTab, setSubTab] = useState('logs');
+  const [selYear, setSelYear] = useState(initIst.year);
+  const [selMonth, setSelMonth] = useState(initIst.month);
   const [history, setHistory] = useState([]);
+  const [calendarData, setCalendarData] = useState(null);
   const [teamAttendance, setTeamAttendance] = useState([]);
   const [todayAtt, setTodayAtt] = useState(null);
-  const [shiftInfo, setShiftInfo] = useState({ start_time: '09:30', end_time: '18:00' });
+  const [shiftInfo, setShiftInfo] = useState({ start_time: '09:30', end_time: '18:30', full_day_hours: 9.0 });
   const [clockLoading, setClockLoading] = useState(false);
+  const [liveTime12, setLiveTime12] = useState(() =>
+    new Date().toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
+  );
+  const [istDateKey, setIstDateKey] = useState(initIst.dateKey);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (yr = selYear, mo = selMonth) => {
     try {
-      const [hist, sum] = await Promise.all([
-        api('/attendance/my-history'),
+      const [logs, cal, sum] = await Promise.all([
+        api(`/attendance/logs?year=${yr}&month=${mo}`),
+        api(`/attendance/calendar?year=${yr}&month=${mo}`),
         api('/dashboard/my-summary'),
       ]);
-      setHistory(hist);
+      setHistory(Array.isArray(logs) ? logs : []);
+      if (cal) setCalendarData(cal);
       if (sum?.shift) setShiftInfo(sum.shift);
       try { setTodayAtt(await api('/attendance/today')); } catch { setTodayAtt(null); }
 
@@ -1671,54 +2238,206 @@ function AttendanceTab({ user, employee, isApprover, showToast }) {
         setTeamAttendance(await api('/attendance/team'));
       }
     } catch {}
-  }, [isApprover]);
+  }, [selYear, selMonth, isApprover]);
 
-  useEffect(() => { loadAll(); }, [loadAll]);
+  useEffect(() => { loadAll(selYear, selMonth); }, [selYear, selMonth, loadAll]);
+
+  // Keep IST live clock running & auto-sync attendance rows as soon as midnight IST rolls over
+  useEffect(() => {
+    const id = setInterval(() => {
+      const parts = getIstNowParts();
+      setLiveTime12(
+        new Date().toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
+      );
+      if (parts.dateKey !== istDateKey) {
+        setIstDateKey(parts.dateKey);
+        setSelYear(parts.year);
+        setSelMonth(parts.month);
+        loadAll(parts.year, parts.month);
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [istDateKey, loadAll]);
 
   const handleClockAction = async (action) => {
     setClockLoading(true);
     try {
       await api(`/attendance/${action}`, 'POST');
       showToast(action === 'clock-in' ? 'Clocked in (Present)' : 'Clocked out');
-      loadAll();
+      loadAll(selYear, selMonth);
     } catch (err) { showToast(err.message, 'error'); } finally { setClockLoading(false); }
   };
 
+  const shiftMonth = (delta) => {
+    let m = selMonth + delta;
+    let y = selYear;
+    if (m < 1) { m = 12; y -= 1; }
+    else if (m > 12) { m = 1; y += 1; }
+    setSelYear(y);
+    setSelMonth(m);
+  };
+
+  const monthLabel = calendarData?.month_label || new Date(selYear, selMonth - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const shiftStart = shiftInfo?.start_time || '09:30';
+  const shiftEnd = shiftInfo?.end_time || '18:30';
+  const fullDayHours = Number(shiftInfo?.full_day_hours || 9.0);
+  const durH = Math.floor(fullDayHours);
+  const durM = Math.round((fullDayHours - durH) * 60);
+
+  const weekPills = [
+    { label: 'M', dow: 1, off: false },
+    { label: 'T', dow: 2, off: false },
+    { label: 'W', dow: 3, off: false },
+    { label: 'T', dow: 4, off: false },
+    { label: 'F', dow: 5, off: false },
+    { label: 'S', dow: 6, off: true },
+    { label: 'S', dow: 0, off: true },
+  ];
+  const currentIstParts = getIstNowParts();
+
+  const attStatusPillClass = (st) => {
+    if (st === 'Present') return 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200';
+    if (st === 'Holiday') return 'bg-violet-50 text-violet-700 ring-1 ring-violet-200';
+    if (st === 'Week Off') return 'bg-slate-100 text-slate-600 ring-1 ring-slate-200';
+    if (st === 'On Leave') return 'bg-amber-50 text-amber-700 ring-1 ring-amber-200';
+    if (st === 'WFH') return 'bg-sky-50 text-sky-700 ring-1 ring-sky-200';
+    if (st === 'Scheduled' || st === 'Upcoming') return 'bg-slate-50 text-slate-400';
+    return 'bg-rose-50 text-rose-700 ring-1 ring-rose-200';
+  };
+
+  const todayDisplayStatus = todayAtt?.status || (todayAtt?.check_in ? 'Present' : 'Absent');
+  const startOffset = (new Date(selYear, selMonth - 1, 1).getDay() + 6) % 7;
+
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900">Attendance</h2>
+      {/* Top Timings & Actions Row (Keka-Style) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col justify-between gap-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-bold text-slate-900">Timings</h2>
+            <div className="flex items-center gap-1.5">
+              {weekPills.map((wp, idx) => {
+                const isTodayDow = wp.dow === currentIstParts.dayOfWeek;
+                return (
+                  <span
+                    key={idx}
+                    className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                      isTodayDow
+                        ? 'bg-teal-500 text-white shadow-sm'
+                        : wp.off
+                        ? 'bg-slate-100 text-slate-400'
+                        : 'bg-slate-50 text-slate-600 border border-slate-200'
+                    }`}
+                  >
+                    {wp.label}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-slate-700">
+              Today ({formatTime12(shiftStart)} - {formatTime12(shiftEnd)})
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+              <div className="h-full bg-teal-400 rounded-full w-full" />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-slate-500">
+              <span>Duration: {durH}h {durM}m</span>
+              <span>{shiftInfo?.name || 'General Shift'}</span>
+            </div>
+          </div>
         </div>
-        <div className="flex items-center gap-2.5">
-          {employee && (!todayAtt?.check_in ? (
-            <button onClick={() => handleClockAction('clock-in')} disabled={clockLoading} className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-sm">
-              Clock In
-            </button>
-          ) : !todayAtt.check_out ? (
-            <button onClick={() => handleClockAction('clock-out')} disabled={clockLoading} className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs shadow-sm">
-              Clock Out
-            </button>
-          ) : (
-            <span className="px-3 py-2 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold">Present Today</span>
-          ))}
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col justify-between gap-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Actions</h2>
+              <div className="text-xs text-slate-400 mt-0.5">{currentIstParts.displayDate}</div>
+            </div>
+            <span className={`px-3 py-1 rounded-full text-[11px] font-bold ${attStatusPillClass(todayDisplayStatus)}`}>
+              {todayDisplayStatus}{todayAtt?.holiday_name ? ` · ${todayAtt.holiday_name}` : ''}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-lg font-extrabold text-slate-900 font-mono">{liveTime12}</div>
+              <div className="text-[11px] text-slate-400">
+                {todayAtt?.check_in
+                  ? `Clocked in at ${formatClockTime12(todayAtt.check_in)}`
+                  : 'IST Current Time'}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {employee && (!todayAtt?.check_in ? (
+                <button onClick={() => handleClockAction('clock-in')} disabled={clockLoading} className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-sm">
+                  Web Clock-in
+                </button>
+              ) : !todayAtt.check_out ? (
+                <button onClick={() => handleClockAction('clock-out')} disabled={clockLoading} className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs shadow-sm">
+                  Web Clock-out
+                </button>
+              ) : (
+                <span className="px-3.5 py-2 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-semibold">
+                  Clocked Out ({formatBetweenDuration(todayAtt.check_in, todayAtt.check_out, todayAtt.work_hours)})
+                </span>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Sub-navigation */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-1">
-        <button onClick={() => setSubTab('logs')} className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${subTab === 'logs' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-white'}`}>
-          My Attendance Logs
-        </button>
-        {isApprover && (
-          <button onClick={() => setSubTab('team')} className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${subTab === 'team' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-white'}`}>
-            Team Attendance
-          </button>
-        )}
-      </div>
+      {/* Logs & Requests Navigation + Month Switcher */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+        <div className="px-5 pt-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setSubTab('logs')}
+              className={`pb-3 text-xs font-bold border-b-2 transition ${
+                subTab === 'logs' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              Attendance Log
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('calendar')}
+              className={`pb-3 text-xs font-bold border-b-2 transition ${
+                subTab === 'calendar' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              Calendar
+            </button>
+            {isApprover && (
+              <button
+                type="button"
+                onClick={() => setSubTab('team')}
+                className={`pb-3 text-xs font-bold border-b-2 transition ${
+                  subTab === 'team' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Team Attendance
+              </button>
+            )}
+          </div>
 
-      {subTab === 'logs' && (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+          {subTab !== 'team' && (
+            <div className="flex items-center gap-2 pb-3 text-xs">
+              <button type="button" onClick={() => shiftMonth(-1)} className="w-7 h-7 rounded-lg border border-slate-200 hover:bg-slate-50 font-bold text-slate-600">
+                ‹
+              </button>
+              <span className="font-bold text-slate-800 min-w-[82px] text-center">{monthLabel}</span>
+              <button type="button" onClick={() => shiftMonth(1)} className="w-7 h-7 rounded-lg border border-slate-200 hover:bg-slate-50 font-bold text-slate-600">
+                ›
+              </button>
+            </div>
+          )}
+        </div>
+
+        {subTab === 'logs' && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 uppercase text-slate-400 font-semibold border-b border-slate-100">
@@ -1727,21 +2446,27 @@ function AttendanceTab({ user, employee, isApprover, showToast }) {
                   <th className="px-5 py-3.5">Shift Timing</th>
                   <th className="px-5 py-3.5">Clock In</th>
                   <th className="px-5 py-3.5">Clock Out</th>
-                  <th className="px-5 py-3.5">Total Hours (In → Out)</th>
-                  <th className="px-5 py-3.5">Punctuality</th>
+                  <th className="px-5 py-3.5">Total Hours</th>
+                  <th className="px-5 py-3.5">Arrival</th>
                   <th className="px-5 py-3.5">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {history.length === 0 ? (
-                  <tr><td colSpan="7" className="text-center py-10 text-slate-400">No attendance logs yet.</td></tr>
+                  <tr><td colSpan="7" className="text-center py-10 text-slate-400">No attendance logs for {monthLabel}.</td></tr>
                 ) : history.map(rec => {
-                  const st = rec.check_in ? 'Present' : 'Absent';
-                  const puncLabel = rec.check_in ? formatPunctualityLabel(rec.is_late, rec.late_minutes, rec.late_seconds) : '—';
+                  const st = rec.status || (rec.check_in ? 'Present' : 'Absent');
+                  const arrivalLabel = rec.check_in ? formatArrivalLabel(rec.is_late, rec.late_minutes, rec.late_seconds) : '—';
+                  const dayLabel = rec.attendance_date
+                    ? new Date(`${rec.attendance_date}T00:00:00`).toLocaleDateString('en-US', { weekday: 'short', day: '2-digit', month: 'short' })
+                    : '';
                   return (
-                    <tr key={rec.id} className="hover:bg-slate-50/70">
-                      <td className="px-5 py-3.5 font-semibold text-slate-900">{rec.attendance_date}</td>
-                      <td className="px-5 py-3.5 text-slate-500">{formatTime12(shiftInfo.start_time)} – {formatTime12(shiftInfo.end_time)}</td>
+                    <tr key={`${rec.id}-${rec.attendance_date}`} className={st === 'Week Off' ? 'bg-slate-50/50' : st === 'Holiday' ? 'bg-violet-50/30' : 'hover:bg-slate-50/70'}>
+                      <td className="px-5 py-3.5">
+                        <div className="font-semibold text-slate-900">{dayLabel || rec.attendance_date}</div>
+                        <div className="text-[10px] text-slate-400">{rec.attendance_date}</div>
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-500">{formatTime12(shiftStart)} – {formatTime12(shiftEnd)}</td>
                       <td className="px-5 py-3.5 font-mono">{formatClockTime12(rec.check_in)}</td>
                       <td className="px-5 py-3.5 font-mono">{formatClockTime12(rec.check_out)}</td>
                       <td className="px-5 py-3.5 font-semibold text-slate-900">{formatBetweenDuration(rec.check_in, rec.check_out, rec.work_hours)}</td>
@@ -1751,13 +2476,18 @@ function AttendanceTab({ user, employee, isApprover, showToast }) {
                             !isRecordLate(rec)
                               ? 'bg-teal-50 text-teal-700 ring-1 ring-teal-200'
                               : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
-                          }`}>{puncLabel}</span>
+                          }`}>{arrivalLabel}</span>
                         ) : '—'}
                       </td>
                       <td className="px-5 py-3.5">
-                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                          st === 'Present' ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
-                        }`}>{st}</span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${attStatusPillClass(st)}`}>
+                            {st}
+                          </span>
+                          {rec.holiday_name && (
+                            <span className="text-[10px] font-medium text-violet-700">{rec.holiday_name}</span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1765,25 +2495,66 @@ function AttendanceTab({ user, employee, isApprover, showToast }) {
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        )}
 
-      {subTab === 'team' && isApprover && (
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-100">
-            <div className="font-bold text-slate-800 text-sm">Team Attendance</div>
+        {subTab === 'calendar' && (
+          <div className="p-5">
+            <div className="grid grid-cols-7 border-t border-l border-slate-200 rounded-xl overflow-hidden">
+              {['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'].map(d => (
+                <div key={d} className="bg-slate-50 border-r border-b border-slate-200 py-2.5 px-3 text-[11px] font-bold text-slate-500">
+                  {d}
+                </div>
+              ))}
+              {Array.from({ length: startOffset }).map((_, idx) => (
+                <div key={`blank-${idx}`} className="min-h-[92px] bg-slate-50/40 border-r border-b border-slate-200" />
+              ))}
+              {(calendarData?.days || []).map(day => {
+                const dayNum = parseInt(String(day.date).split('-')[2], 10);
+                return (
+                  <div
+                    key={day.date}
+                    className={`min-h-[96px] p-3 border-r border-b border-slate-200 relative flex flex-col justify-between ${
+                      day.is_today ? 'bg-indigo-50/25' : day.is_holiday ? 'bg-violet-50/35' : day.is_week_off ? 'bg-slate-50/60' : 'bg-white'
+                    }`}
+                  >
+                    {day.is_today && (
+                      <span className="absolute top-0 left-0 w-0 h-0 border-t-[16px] border-t-indigo-600 border-r-[16px] border-r-transparent" title="Today" />
+                    )}
+                    <div className="flex items-start justify-between">
+                      <span className={`text-xs font-bold ${day.is_today ? 'text-indigo-700 pl-2' : day.is_week_off ? 'text-slate-400' : 'text-slate-700'}`}>
+                        {dayNum}
+                      </span>
+                    </div>
+                    {(day.is_holiday || day.is_week_off) && (
+                      <div className="mt-2">
+                        {day.is_holiday ? (
+                          <div className="text-[10px] font-semibold text-violet-700 truncate" title={day.holiday_name || 'Holiday'}>
+                            {day.holiday_name || 'Holiday'}
+                          </div>
+                        ) : (
+                          <div className="text-[10px] font-medium text-slate-400">Week Off</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
+        )}
+
+        {subTab === 'team' && isApprover && (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 uppercase text-slate-400 font-semibold border-b border-slate-100">
-                <tr><th className="px-5 py-3">Employee</th><th className="px-5 py-3">Department</th><th className="px-5 py-3">Date</th><th className="px-5 py-3">Clock In</th><th className="px-5 py-3">Clock Out</th><th className="px-5 py-3">Total Hours</th><th className="px-5 py-3">Punctuality</th><th className="px-5 py-3">Status</th></tr>
+                <tr><th className="px-5 py-3">Employee</th><th className="px-5 py-3">Department</th><th className="px-5 py-3">Date</th><th className="px-5 py-3">Clock In</th><th className="px-5 py-3">Clock Out</th><th className="px-5 py-3">Total Hours</th><th className="px-5 py-3">Arrival</th><th className="px-5 py-3">Status</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {teamAttendance.length === 0 ? (
                   <tr><td colSpan="8" className="text-center py-8 text-slate-400">No team records found.</td></tr>
                 ) : teamAttendance.map(t => {
-                  const st = t.check_in ? 'Present' : 'Absent';
-                  const puncLabel = t.check_in ? formatPunctualityLabel(t.is_late, t.late_minutes, t.late_seconds) : '—';
+                  const st = t.status || (t.check_in ? 'Present' : 'Absent');
+                  const arrivalLabel = t.check_in ? formatArrivalLabel(t.is_late, t.late_minutes, t.late_seconds) : '—';
                   return (
                     <tr key={t.id}>
                       <td className="px-5 py-3 font-semibold text-slate-900">{t.employee_name} <span className="text-slate-400 font-mono">({t.employee_code})</span></td>
@@ -1798,18 +2569,18 @@ function AttendanceTab({ user, employee, isApprover, showToast }) {
                             !isRecordLate(t)
                               ? 'bg-teal-50 text-teal-700 ring-1 ring-teal-200'
                               : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
-                          }`}>{puncLabel}</span>
+                          }`}>{arrivalLabel}</span>
                         ) : '—'}
                       </td>
-                      <td className="px-5 py-3"><span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${st === 'Present' ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'}`}>{st}</span></td>
+                      <td className="px-5 py-3"><span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${attStatusPillClass(st)}`}>{st}</span></td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -2133,6 +2904,8 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
   const [q, setQ] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [mgrFilter, setMgrFilter] = useState('');
+  const [projectFilter, setProjectFilter] = useState('');
+  const [groupBy, setGroupBy] = useState('department');
   const [modalOpen, setModalOpen] = useState(false);
 
   const [code, setCode] = useState('');
@@ -2143,6 +2916,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
   const [phone, setPhone] = useState('');
   const [dob, setDob] = useState('');
   const [graduation, setGraduation] = useState('');
+  const [projectName, setProjectName] = useState('');
   const [workMode, setWorkMode] = useState('On-site');
   const [location, setLocation] = useState('');
   const [password, setPassword] = useState('');
@@ -2157,6 +2931,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
   const [editDob, setEditDob] = useState('');
   const [editJoiningDate, setEditJoiningDate] = useState('');
   const [editGraduation, setEditGraduation] = useState('');
+  const [editProjectName, setEditProjectName] = useState('');
   const [editWorkMode, setEditWorkMode] = useState('On-site');
   const [editLocation, setEditLocation] = useState('');
 
@@ -2167,23 +2942,25 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
   const [assignDesigId, setAssignDesigId] = useState('');
   const [assignMgrId, setAssignMgrId] = useState('');
   const [assignHrId, setAssignHrId] = useState('');
+  const [assignProjectName, setAssignProjectName] = useState('');
 
   const isGlobal = user && (['Admin', 'HR'].includes(user.role) || (user.role === 'Leadership' && (user.leadership_title || '').toLowerCase().includes('ceo')));
 
-  const loadDirectory = useCallback(async (search = q, dId = deptFilter, mId = mgrFilter) => {
+  const loadDirectory = useCallback(async (search = q, dId = deptFilter, mId = mgrFilter, proj = projectFilter) => {
     try {
       let url = `/employees/?scope=auto`;
       if (search) url += `&q=${encodeURIComponent(search)}`;
       if (dId) url += `&department_id=${dId}`;
       if (mId) url += `&manager_id=${mId}`;
+      if (proj) url += `&project=${encodeURIComponent(proj)}`;
       const [emps, depts, desigs] = await Promise.all([api(url), api('/departments/'), api('/designations/')]);
       setEmployees(emps);
-      if (!search && !dId && !mId) setAllEmployees(emps);
-      else if (isAdminOnly || isHROnly) api('/employees/?scope=auto').then(setAllEmployees).catch(() => {});
+      if (!search && !dId && !mId && !proj) setAllEmployees(emps);
+      else if (isAdminOnly || isHROnly || allEmployees.length === 0) api('/employees/?scope=auto').then(setAllEmployees).catch(() => {});
       setDepartments(depts);
       setDesignations(desigs);
     } catch {}
-  }, [q, deptFilter, mgrFilter, isAdminOnly, isHROnly]);
+  }, [q, deptFilter, mgrFilter, projectFilter, isAdminOnly, isHROnly, allEmployees.length]);
 
   useEffect(() => { loadDirectory(); }, []);
 
@@ -2206,6 +2983,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
         phone: phone.trim() || null,
         date_of_birth: dob || null,
         graduation: graduation.trim() || null,
+        project_name: projectName.trim() || null,
         work_mode: workMode || 'On-site',
         location: location.trim() || null,
         password,
@@ -2213,8 +2991,8 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
       });
       showToast(`Created ${fname} ${lname} (${email}) with one-time password. User must change password on first login; HR can assign role, designation, manager & individual HR.`);
       setModalOpen(false);
-      setCode(''); setFname(''); setLname(''); setEmail(''); setPersonalEmail(''); setPhone(''); setDob(''); setGraduation(''); setWorkMode('On-site'); setLocation(''); setPassword('');
-      loadDirectory(q, deptFilter, mgrFilter);
+      setCode(''); setFname(''); setLname(''); setEmail(''); setPersonalEmail(''); setPhone(''); setDob(''); setGraduation(''); setProjectName(''); setWorkMode('On-site'); setLocation(''); setPassword('');
+      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -2228,6 +3006,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
     setEditDob(emp.date_of_birth || '');
     setEditJoiningDate(emp.joining_date || '');
     setEditGraduation(emp.graduation || '');
+    setEditProjectName(emp.project_name || '');
     setEditWorkMode(emp.work_mode === 'WFO' || !emp.work_mode ? 'On-site' : emp.work_mode);
     setEditLocation(emp.location || '');
   };
@@ -2245,12 +3024,13 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
         date_of_birth: editDob || null,
         joining_date: editJoiningDate || undefined,
         graduation: editGraduation.trim() || null,
+        project_name: editProjectName.trim() || null,
         work_mode: editWorkMode || 'On-site',
         location: editLocation.trim() || null,
       });
       showToast(`Updated details for ${editFname} ${editLname}`);
       setEditEmp(null);
-      loadDirectory(q, deptFilter, mgrFilter);
+      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -2269,6 +3049,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
     setAssignDesigId(fallbackDesig);
     setAssignMgrId(emp.manager_id ? String(emp.manager_id) : '');
     setAssignHrId(emp.hr_id ? String(emp.hr_id) : '');
+    setAssignProjectName(emp.project_name || '');
   };
 
   const handleAssignDeptChange = (newDeptId) => {
@@ -2293,10 +3074,11 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
         designation_id: assignDesigId ? parseInt(assignDesigId, 10) : null,
         manager_id: assignMgrId ? parseInt(assignMgrId, 10) : null,
         hr_id: assignRole === 'HR' ? null : (assignHrId ? parseInt(assignHrId, 10) : null),
+        project_name: assignProjectName.trim() || null,
       });
       showToast(`Assigned role, designation, manager & HR for ${assignEmp.firstname} ${assignEmp.lastname}`);
       setAssignEmp(null);
-      loadDirectory(q, deptFilter, mgrFilter);
+      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -2305,7 +3087,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
     try {
       await api(`/employees/${emp.id}`, 'DELETE');
       showToast(`Deleted ${emp.firstname} ${emp.lastname}`);
-      loadDirectory(q, deptFilter, mgrFilter);
+      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -2313,7 +3095,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
     try {
       await api(`/employees/${empId}/assign`, 'PATCH', { manager_id: managerId ? parseInt(managerId, 10) : null });
       showToast('Reporting manager updated');
-      loadDirectory(q, deptFilter, mgrFilter);
+      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -2321,41 +3103,81 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
     try {
       await api(`/employees/${empId}/assign`, 'PATCH', { hr_id: hrId ? parseInt(hrId, 10) : null });
       showToast('HR updated');
-      loadDirectory(q, deptFilter, mgrFilter);
+      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
   const mgrSource = allEmployees.length > 0 ? allEmployees : employees;
   const hrCandidates = mgrSource.filter(e => e.role === 'HR');
   const uniqueManagers = Array.from(new Map(mgrSource.filter(e => e.manager_id && e.manager_name).map(e => [e.manager_id, e.manager_name])).entries());
+  const visibleDepartments = isGlobal
+    ? departments.map(d => [String(d.id), d.name])
+    : Array.from(new Map(mgrSource.filter(e => e.department_id && e.department_name).map(e => [String(e.department_id), e.department_name])).entries());
+  const uniqueProjects = Array.from(new Set(mgrSource.map(e => (e.project_name || '').trim()).filter(Boolean))).sort();
+
+  const groupedTeams = Object.entries(
+    employees.reduce((acc, emp) => {
+      const key = groupBy === 'project'
+        ? ((emp.project_name || '').trim() || 'Unassigned Project')
+        : (emp.department_name || 'Unassigned Department');
+      if (!acc[key]) acc[key] = [];
+      acc[key].push(emp);
+      return acc;
+    }, {})
+  ).sort(([a], [b]) => {
+    if (a.startsWith('Unassigned') && !b.startsWith('Unassigned')) return 1;
+    if (!a.startsWith('Unassigned') && b.startsWith('Unassigned')) return -1;
+    return a.localeCompare(b);
+  });
 
   return (
     <div className="space-y-6">
       <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900">Team Directory</h2>
+          {user?.role === 'Manager' && (
+            <p className="text-[11px] text-slate-400 mt-0.5">Reporting team members under your management</p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
-            placeholder="Search name, code, email, dept..."
+            placeholder="Search name, dept, project..."
             value={q}
-            onChange={(e) => { setQ(e.target.value); loadDirectory(e.target.value, deptFilter, mgrFilter); }}
-            className="px-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 w-60"
+            onChange={(e) => { setQ(e.target.value); loadDirectory(e.target.value, deptFilter, mgrFilter, projectFilter); }}
+            className="px-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 w-56"
           />
+          <select value={deptFilter} onChange={(e) => { setDeptFilter(e.target.value); loadDirectory(q, e.target.value, mgrFilter, projectFilter); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
+            <option value="">All Departments</option>
+            {visibleDepartments.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+          <select value={projectFilter} onChange={(e) => { setProjectFilter(e.target.value); loadDirectory(q, deptFilter, mgrFilter, e.target.value); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
+            <option value="">All Projects</option>
+            {uniqueProjects.map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
           {isGlobal && (
-            <>
-              <select value={deptFilter} onChange={(e) => { setDeptFilter(e.target.value); loadDirectory(q, e.target.value, mgrFilter); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
-                <option value="">All Departments</option>
-                {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-              </select>
-              <select value={mgrFilter} onChange={(e) => { setMgrFilter(e.target.value); loadDirectory(q, deptFilter, e.target.value); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
-                <option value="">All Managers</option>
-                {uniqueManagers.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-              </select>
-            </>
+            <select value={mgrFilter} onChange={(e) => { setMgrFilter(e.target.value); loadDirectory(q, deptFilter, e.target.value, projectFilter); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
+              <option value="">All Managers</option>
+              {uniqueManagers.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
           )}
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setGroupBy('department')}
+              className={`px-3 py-1.5 rounded-lg transition ${groupBy === 'department' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+            >
+              By Department
+            </button>
+            <button
+              type="button"
+              onClick={() => setGroupBy('project')}
+              className={`px-3 py-1.5 rounded-lg transition ${groupBy === 'project' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+            >
+              By Project
+            </button>
+          </div>
           {isAdminOnly && (
             <button onClick={() => setModalOpen(true)} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl">
               + Add Employee
@@ -2364,102 +3186,120 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {employees.length === 0 ? (
-          <div className="col-span-3 bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-400">
-            No matching employees found in your assigned scope.
-          </div>
-        ) : employees.map(emp => (
-          <div key={emp.id} className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm hover:shadow-md transition">
-            <div className="flex items-start gap-3.5">
-              <Avatar name={`${emp.firstname} ${emp.lastname}`} src={emp.profile_pic} sizeClass="w-11 h-11 text-sm" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-sm text-slate-900 truncate">{emp.firstname} {emp.lastname}</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-slate-100 text-slate-700">{emp.leadership_title || emp.role}</span>
-                </div>
-                <div className="text-xs text-indigo-600 font-medium mt-0.5">{emp.designation_title || 'Unassigned Designation'}</div>
-                <div className="text-[11px] text-slate-400 mt-0.5">{emp.department_name || 'Unassigned Dept'} · {emp.employee_code}</div>
-                {emp.must_change_password && (
-                  <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-700 ring-1 ring-amber-200">
-                    One-Time Password Pending
+      {employees.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-xs text-slate-400">
+          No matching employees found in your assigned scope.
+        </div>
+      ) : (
+        <div className="space-y-6">
+          {groupedTeams.map(([groupName, groupMembers]) => (
+            <div key={groupName} className="space-y-3">
+              <div className="flex items-center justify-between px-1">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-800">{groupName}</h3>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700">
+                    {groupMembers.length}
                   </span>
-                )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {groupMembers.map(emp => (
+                  <div key={emp.id} className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm hover:shadow-md transition">
+                    <div className="flex items-start gap-3.5">
+                      <Avatar name={`${emp.firstname} ${emp.lastname}`} src={emp.profile_pic} sizeClass="w-11 h-11 text-sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-sm text-slate-900 truncate">{emp.firstname} {emp.lastname}</span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-slate-100 text-slate-700">{emp.leadership_title || emp.role}</span>
+                        </div>
+                        <div className="text-xs text-indigo-600 font-medium mt-0.5">{emp.designation_title || 'Unassigned Designation'}</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {emp.department_name || 'Unassigned Dept'}{emp.project_name ? ` · ${emp.project_name}` : ''} · {emp.employee_code}
+                        </div>
+                        {emp.must_change_password && (
+                          <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-700 ring-1 ring-amber-200">
+                            One-Time Password Pending
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-600 space-y-1.5">
+                      <div className="flex justify-between items-center gap-2">
+                        <span>Reporting Manager</span>
+                        {isHROnly ? (
+                          <select
+                            value={emp.manager_id || ''}
+                            onChange={e => handleUpdateManager(emp.id, e.target.value)}
+                            className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-semibold max-w-[165px]"
+                          >
+                            <option value="">None / HR Review</option>
+                            {mgrSource.filter(m => m.id !== emp.id).map(m => (
+                              <option key={m.id} value={m.id}>{m.firstname} {m.lastname} ({m.leadership_title || m.role})</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <strong className="text-slate-800">{emp.manager_name || 'Not Assigned'}</strong>
+                        )}
+                      </div>
+                      {emp.role !== 'HR' && (
+                        <div className="flex justify-between items-center gap-2">
+                          <span>HR</span>
+                          {isHROnly ? (
+                            <select
+                              value={emp.hr_id || ''}
+                              onChange={e => handleUpdateHR(emp.id, e.target.value)}
+                              className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-semibold max-w-[165px]"
+                            >
+                              <option value="">Not Assigned</option>
+                              {hrCandidates.filter(h => h.id !== emp.id).map(h => (
+                                <option key={h.id} value={h.id}>{h.firstname} {h.lastname}</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <strong className="text-slate-800">{emp.hr_name || 'Not Assigned'}</strong>
+                          )}
+                        </div>
+                      )}
+                      <div className="flex justify-between"><span>Email</span><span className="text-slate-500 truncate ml-2">{emp.email}</span></div>
+                      {(isHROnly || isAdminOnly) && (
+                        <div className="pt-2 flex justify-end gap-2">
+                          {isHROnly && (
+                            <button
+                              type="button"
+                              onClick={() => openAssignModal(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold transition"
+                            >
+                              Assign Role & Designation
+                            </button>
+                          )}
+                          {isAdminOnly && (
+                            <button
+                              type="button"
+                              onClick={() => openEditEmpModal(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition"
+                            >
+                              Edit Details
+                            </button>
+                          )}
+                          {isAdminOnly && emp.user_id !== user.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteEmployee(emp)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold transition"
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
-            <div className="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-600 space-y-1.5">
-              <div className="flex justify-between items-center gap-2">
-                <span>Reporting Manager</span>
-                {isHROnly ? (
-                  <select
-                    value={emp.manager_id || ''}
-                    onChange={e => handleUpdateManager(emp.id, e.target.value)}
-                    className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-semibold max-w-[165px]"
-                  >
-                    <option value="">None / HR Review</option>
-                    {mgrSource.filter(m => m.id !== emp.id).map(m => (
-                      <option key={m.id} value={m.id}>{m.firstname} {m.lastname} ({m.leadership_title || m.role})</option>
-                    ))}
-                  </select>
-                ) : (
-                  <strong className="text-slate-800">{emp.manager_name || 'Not Assigned'}</strong>
-                )}
-              </div>
-              {emp.role !== 'HR' && (
-                <div className="flex justify-between items-center gap-2">
-                  <span>HR</span>
-                  {isHROnly ? (
-                    <select
-                      value={emp.hr_id || ''}
-                      onChange={e => handleUpdateHR(emp.id, e.target.value)}
-                      className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-semibold max-w-[165px]"
-                    >
-                      <option value="">Not Assigned</option>
-                      {hrCandidates.filter(h => h.id !== emp.id).map(h => (
-                        <option key={h.id} value={h.id}>{h.firstname} {h.lastname}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <strong className="text-slate-800">{emp.hr_name || 'Not Assigned'}</strong>
-                  )}
-                </div>
-              )}
-              <div className="flex justify-between"><span>Email</span><span className="text-slate-500 truncate ml-2">{emp.email}</span></div>
-              {(isHROnly || isAdminOnly) && (
-                <div className="pt-2 flex justify-end gap-2">
-                  {isHROnly && (
-                    <button
-                      type="button"
-                      onClick={() => openAssignModal(emp)}
-                      className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold transition"
-                    >
-                      Assign Role & Designation
-                    </button>
-                  )}
-                  {isAdminOnly && (
-                    <button
-                      type="button"
-                      onClick={() => openEditEmpModal(emp)}
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition"
-                    >
-                      Edit Details
-                    </button>
-                  )}
-                  {isAdminOnly && emp.user_id !== user.id && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteEmployee(emp)}
-                      className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold transition"
-                    >
-                      Delete
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
       {/* Admin-Only Add Employee & One-Time Password Modal */}
       {modalOpen && isAdminOnly && (
@@ -2507,6 +3347,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
                 </div>
                 <div><label className="font-semibold block mb-1">Location</label><input type="text" placeholder="e.g. Hyderabad, Bengaluru" value={location} onChange={e => setLocation(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" /></div>
               </div>
+              <div><label className="font-semibold block mb-1">Project</label><input type="text" placeholder="e.g. HRMS Portal, AI Platform" value={projectName} onChange={e => setProjectName(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" /></div>
               <div className="flex justify-end gap-2 pt-3">
                 <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 text-slate-600 font-semibold">Cancel</button>
                 <button type="submit" className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold">Create Employee & OTP</button>
@@ -2552,6 +3393,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
                 </div>
                 <div><label className="font-semibold block mb-1">Location</label><input type="text" placeholder="e.g. Hyderabad, Bengaluru" value={editLocation} onChange={e => setEditLocation(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" /></div>
               </div>
+              <div><label className="font-semibold block mb-1">Project</label><input type="text" placeholder="e.g. HRMS Portal, AI Platform" value={editProjectName} onChange={e => setEditProjectName(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" /></div>
               <div className="flex justify-end gap-2 pt-3">
                 <button type="button" onClick={() => setEditEmp(null)} className="px-4 py-2 text-slate-600 font-semibold">Cancel</button>
                 <button type="submit" className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold">Save Details</button>
@@ -2642,6 +3484,10 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
                   </select>
                 </div>
               )}
+              <div>
+                <label className="font-semibold block mb-1">Project</label>
+                <input type="text" placeholder="e.g. HRMS Portal, AI Platform" value={assignProjectName} onChange={e => setAssignProjectName(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" />
+              </div>
               <div className="flex justify-end gap-2 pt-3">
                 <button type="button" onClick={() => setAssignEmp(null)} className="px-4 py-2 text-slate-600 font-semibold">Cancel</button>
                 <button type="submit" className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-semibold">Save Assignment</button>

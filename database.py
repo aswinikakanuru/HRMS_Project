@@ -21,6 +21,7 @@ def migrate_postgres_schema():
             "hr_id": "INTEGER REFERENCES employees(id)",
             "personal_email": "VARCHAR(255)",
             "graduation": "VARCHAR(255)",
+            "project_name": "VARCHAR(150)",
             "work_mode": "VARCHAR(30) NOT NULL DEFAULT 'On-site'",
             "location": "VARCHAR(150)",
         },
@@ -92,14 +93,14 @@ def seed_initial_shifts():
                 name="General Shift",
                 code="GS",
                 start_time="09:30",
-                end_time="18:00",
+                end_time="18:30",
                 grace_period_mins=0,
                 late_half_day_threshold_mins=60,
                 early_out_half_day_threshold_mins=60,
                 half_day_threshold_hours=4.5,
-                full_day_hours=8.5,
+                full_day_hours=9.0,
                 is_rotational=False,
-                description="Standard 9:30 AM - 6:00 PM day shift.",
+                description="Standard 9:30 AM - 6:30 PM day shift.",
             ),
             Shift(
                 name="Morning Shift",
@@ -161,10 +162,10 @@ def seed_initial_shifts():
                 session.add(s)
             elif s.code == "GS":
                 existing_shift.start_time = "09:30"
-                existing_shift.end_time = "18:00"
+                existing_shift.end_time = "18:30"
                 existing_shift.grace_period_mins = 0
-                existing_shift.full_day_hours = 8.5
-                existing_shift.description = "Standard 9:30 AM - 6:00 PM day shift."
+                existing_shift.full_day_hours = 9.0
+                existing_shift.description = "Standard 9:30 AM - 6:30 PM day shift."
                 session.add(existing_shift)
         session.commit()
 

@@ -24,7 +24,12 @@ from models import (
     Designation,
     Employee,
     EmployeeDocument,
+    EngageLike,
+    EngagePollOption,
+    EngagePollVote,
+    EngagePost,
     HelpDeskTicket,
+    Holiday,
     LeaveApproval,
     LeaveRequest,
     Notification,
@@ -44,9 +49,9 @@ def test_shift_rules_and_duration():
         name="General Shift",
         code="GS",
         start_time="09:30",
-        end_time="18:00",
+        end_time="18:30",
         grace_period_mins=0,
-        full_day_hours=8.5,
+        full_day_hours=9.0,
     )
     # On time at 09:10 -> 18:10 = 9.0h, Present, not late
     r1 = evaluate_shift_rules(gs, datetime(2026, 11, 25, 9, 10, tzinfo=IST), datetime(2026, 11, 25, 18, 10, tzinfo=IST))
@@ -55,10 +60,10 @@ def test_shift_rules_and_duration():
     assert r1["deduction_reason"] is None
     assert r1["work_hours"] == 9.0
 
-    # Exact 09:30 start -> On Time
-    r2 = evaluate_shift_rules(gs, datetime(2026, 11, 25, 9, 30, tzinfo=IST), datetime(2026, 11, 25, 18, 0, tzinfo=IST))
+    # Exact 09:30 start -> 18:30 = 9.0h, On Time
+    r2 = evaluate_shift_rules(gs, datetime(2026, 11, 25, 9, 30, tzinfo=IST), datetime(2026, 11, 25, 18, 30, tzinfo=IST))
     assert r2["is_late"] is False and r2["late_minutes"] == 0
-    assert r2["work_hours"] == 8.5
+    assert r2["work_hours"] == 9.0
 
     # After 09:30 (e.g. 09:40 -> 0h 10m 00s late, Present, no Auto Half-Day)
     r3 = evaluate_shift_rules(gs, datetime(2026, 11, 25, 9, 40, tzinfo=IST), datetime(2026, 11, 25, 12, 40, tzinfo=IST))
@@ -74,7 +79,7 @@ def test_shift_rules_and_duration():
     # UTC-aware DB datetime normalization (05:07:34 UTC == 10:37:34 IST -> 1h 07m 34s = 4054s late)
     r5 = evaluate_shift_rules(gs, datetime(2026, 11, 30, 5, 7, 34, tzinfo=timezone.utc))
     assert r5["is_late"] is True and r5["late_seconds"] == 4054 and r5["late_minutes"] == 67
-    print("[PASS] Attendance 9:30 AM - 6:00 PM shift, On Time vs h/m/s late & UTC->IST normalization verified")
+    print("[PASS] Attendance 9:30 AM - 6:30 PM shift, On Time vs h/m/s late & UTC->IST normalization verified")
 
 
 def _req(base_url: str, method: str, path: str, body=None, headers=None):
@@ -123,6 +128,8 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
     rand_tag = random.randint(10000, 99999)
     temp_user_ids: list[int] = []
     temp_emp_ids: list[int] = []
+    temp_holiday_ids: list[int] = []
+    temp_engage_ids: list[int] = []
     pre_existing_notif_ids: set[int] = set()
     pw = "TestPass@123"
 
@@ -320,9 +327,24 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         print("[PASS] 5-role approvals verified (Admin routes to assigned Manager or HR)")
 
         # 3. Scoped Employee Visibility & Search (and real DB employees Santhosh / Ashritha present)
+        # Assign Project to emp1 & emp2 to verify Project/Department My Team grouping & Manager-only access
+        proj_name = f"Project-{rand_tag}"
+        assert _req(base_url, "PATCH", f"/employees/{emp1['emp_id']}/assign", body={"project_name": proj_name}, headers=h_hr)[0] == 200
         _, mgr2_team = _req(base_url, "GET", "/employees/?scope=all", headers=h_mgr2)
         mgr2_emails = {e["email"] for e in mgr2_team}
         assert emp2["email"] in mgr2_emails and emp1["email"] not in mgr2_emails
+        # Reporting manager ONLY sees their own reporting subtree (not other managers or non-reportees even if in same dept/project)
+        _, mgr1_team = _req(base_url, "GET", "/employees/?scope=auto", headers=h_mgr1)
+        mgr1_emails = {e["email"] for e in mgr1_team}
+        assert emp1["email"] in mgr1_emails and mgr1["email"] in mgr1_emails
+        assert mgr2["email"] not in mgr1_emails and emp2["email"] not in mgr1_emails
+
+        # Employee sees teammates in same Department / Project
+        _, emp1_team = _req(base_url, "GET", f"/employees/?project={proj_name}", headers=h_emp1)
+        assert any(e["email"] == emp1["email"] and e["project_name"] == proj_name for e in emp1_team)
+        _, emp1_dept_team = _req(base_url, "GET", f"/employees/?department_id={dept1_id}", headers=h_emp1)
+        assert any(e["email"] == emp1["email"] for e in emp1_dept_team)
+        assert all(e["department_id"] == dept1_id for e in emp1_dept_team)
 
         _, s_res = _req(base_url, "GET", "/employees/?q=Santhosh", headers=h_hr)
         assert any(e["email"].lower() == "santhosh@letitbex.com" for e in s_res)
@@ -334,7 +356,12 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert st_dir == 200 and len(dir_res) >= 1
         santhosh_dir = next(d for d in dir_res if d["email"].lower() == "santhosh@letitbex.com")
         assert set(santhosh_dir.keys()) == {"id", "employee_code", "name", "email", "role", "manager_name", "manager_email", "hr_name", "hr_email", "profile_pic"}
-        assert santhosh_dir["manager_email"].lower() == "ashritha.varla@letitbexai.com"
+        assert santhosh_dir["manager_email"] is not None
+
+        # Verify directory returns exact seeded manager email for temp emp1
+        _, emp1_dir_check = _req(base_url, "GET", "/employees/directory?q=Eng%20Member", headers=h_emp1)
+        emp1_dir_row = next(d for d in emp1_dir_check if d["email"] == emp1["email"])
+        assert emp1_dir_row["manager_email"] == mgr1["email"]
 
         # Searching by manager name ('Ashritha') must return only Ashritha, NOT Santhosh
         _, mgr_name_dir = _req(base_url, "GET", "/employees/directory?q=Ashritha", headers=h_emp1)
@@ -616,7 +643,73 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         _, sum_att = _req(base_url, "GET", "/dashboard/my-summary", headers=h_emp1)
         assert sum_att["today_attendance"]["is_late"] == ci_res["attendance"]["is_late"]
         assert sum_att["today_attendance"]["late_seconds"] == ci_res["attendance"]["late_seconds"]
+        assert sum_att["shift"]["start_time"] == "09:30" and sum_att["shift"]["end_time"] == "18:30"
         print("[PASS] Attendance clock-in late_seconds persistence & UTC->IST readback verified")
+
+        # Auto-daily Attendance Log & Calendar (Week Off, Holiday, Absent/Present) + 9:30-18:30
+        today_ist_d = datetime.now(IST).date()
+        # Pick a holiday date in the current month (not today so today stays clocked-in Present)
+        test_hol_date = date(today_ist_d.year, today_ist_d.month, 15 if today_ist_d.day != 15 else 16)
+        with Session(engine) as s:
+            existing_hol = s.exec(select(Holiday).where(Holiday.holiday_date == test_hol_date)).first()
+            if not existing_hol:
+                hol_obj = Holiday(name=f"Test Holiday {rand_tag}", holiday_date=test_hol_date, description="Automated Test Holiday")
+                s.add(hol_obj)
+                s.commit()
+                s.refresh(hol_obj)
+                temp_holiday_ids.append(hol_obj.id)
+                expected_hol_name = hol_obj.name
+            else:
+                expected_hol_name = existing_hol.name
+            # Set mgr2 joining date earlier in the month so past weekdays/weekends auto-generate logs
+            mgr2_row = s.get(Employee, mgr2["emp_id"])
+            mgr2_row.joining_date = date(today_ist_d.year, today_ist_d.month, 1)
+            s.add(mgr2_row)
+            s.commit()
+
+        st_cal, cal_res = _req(base_url, "GET", f"/attendance/calendar?year={today_ist_d.year}&month={today_ist_d.month}", headers=h_mgr2)
+        assert st_cal == 200 and cal_res["shift_start_time"] == "09:30" and cal_res["shift_end_time"] == "18:30", cal_res
+        hol_day_entry = next(d for d in cal_res["days"] if d["date"] == test_hol_date.isoformat())
+        assert hol_day_entry["status"] == "Holiday" and hol_day_entry["holiday_name"] == expected_hol_name, hol_day_entry
+        assert any(d["status"] == "Week Off" for d in cal_res["days"]), "Calendar must include Week Off days"
+
+        st_logs, logs_res = _req(base_url, "GET", f"/attendance/logs?year={today_ist_d.year}&month={today_ist_d.month}", headers=h_mgr2)
+        assert st_logs == 200 and len(logs_res) == today_ist_d.day, f"Expected {today_ist_d.day} daily log rows up to today, got {len(logs_res)}"
+        assert any(r["attendance_date"] == today_ist_d.isoformat() for r in logs_res)
+        print("[PASS] Auto daily Attendance Log & Calendar (Week Off, Holiday, 9:30 AM - 6:30 PM) verified")
+
+        # Dashboard Engage: Post, Poll (with voting), Praise & Like
+        st_post, post_res = _req(base_url, "POST", "/engage/posts", {"post_type": "post", "content": f"Welcome team {rand_tag}!"}, headers=h_emp1)
+        assert st_post == 201 and post_res["post_type"] == "post", post_res
+        temp_engage_ids.append(post_res["id"])
+
+        st_poll, poll_res = _req(base_url, "POST", "/engage/posts", {"post_type": "poll", "content": f"Preferred Work Mode {rand_tag}?", "options": ["On-site", "Hybrid", "Remote"]}, headers=h_hr)
+        assert st_poll == 201 and len(poll_res["options"]) == 3, poll_res
+        temp_engage_ids.append(poll_res["id"])
+
+        opt_hybrid = next(o for o in poll_res["options"] if o["option_text"] == "Hybrid")
+        st_vote, vote_res = _req(base_url, "POST", f"/engage/posts/{poll_res['id']}/vote", {"option_id": opt_hybrid["id"]}, headers=h_emp1)
+        assert st_vote == 200 and vote_res["total_votes"] == 1
+        assert next(o for o in vote_res["options"] if o["id"] == opt_hybrid["id"])["selected_by_me"] is True
+
+        st_praise, praise_res = _req(base_url, "POST", "/engage/posts", {
+            "post_type": "praise",
+            "praise_recipient_id": emp1["emp_id"],
+            "praise_badge": "Star Performer",
+            "content": f"Awesome delivery {rand_tag}!",
+        }, headers=h_mgr1)
+        assert st_praise == 201 and praise_res["praise_badge"] == "Star Performer" and praise_res["praise_recipient_id"] == emp1["emp_id"]
+        temp_engage_ids.append(praise_res["id"])
+
+        st_like, like_res = _req(base_url, "POST", f"/engage/posts/{praise_res['id']}/like", headers=h_emp1)
+        assert st_like == 200 and like_res["likes_count"] == 1 and like_res["liked_by_me"] is True
+
+        st_feed, feed_res = _req(base_url, "GET", "/engage/feed", headers=h_emp1)
+        assert st_feed == 200 and any(p["id"] == poll_res["id"] for p in feed_res)
+
+        assert _req(base_url, "DELETE", f"/engage/posts/{post_res['id']}", headers=h_emp1)[0] == 200
+        temp_engage_ids.remove(post_res["id"])
+        print("[PASS] Dashboard Post, Poll (Vote) & Praise verified")
 
         # Work Mode (WFO / Hybrid / Remote) & Location in Personal Details + Organization Directory & Tree
         assert _req(base_url, "PATCH", "/employees/me/personal-details", {"work_mode": "InvalidMode"}, headers=h_emp1)[0] == 400
@@ -723,6 +816,23 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Date of Joining" in html
         assert "Birthdays" in html
         assert "Work Anniversaries" in html
+        assert html.index("Birthdays & Work Anniversaries") < html.index("Post, Poll & Praise (below Birthdays & Work Anniversaries)")
+        assert "18:30" in html
+        assert "Timings" in html
+        assert "Attendance Log" in html
+        assert "Calendar" in html
+        assert "Week Off" in html
+        assert "Arrival" in html
+        assert "formatArrivalLabel" in html
+        assert "Punctuality" not in html.split("function AttendanceTab")[1].split("// 4. LEAVES TAB")[0]
+        assert "Clocked in at ${formatClockTime12(todayAtt.check_in)} ·" not in html
+        assert "/attendance/logs" in html
+        assert "/attendance/calendar" in html
+        assert "/engage/feed" in html
+        assert "/engage/posts" in html
+        assert "Create Poll" in html
+        assert "Send Praise" in html
+        assert "Publish Post" in html
         assert "/dashboard/celebrations" in html
         assert "Documents" in html
         assert "/employees/me/documents" in html
@@ -783,6 +893,23 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "/employees/organization/directory" in html
         assert "/employees/organization/tree" in html
         assert "Assign Role & Designation" in html
+        assert "By Department" in html
+        assert "By Project" in html
+        assert "All Projects" in html
+        assert "project_name" in html
+        assert "Reporting team members under your management" in html
+        assert "My profile" in html
+        assert "Display mode" in html
+        assert "Theme color" in html
+        assert "User preferences" in html
+        assert "Change password" in html
+        assert "Logout" in html
+        assert "Profile Menu" in html
+        aside_section = html.split("{/* Left Sidebar */}")[1].split("</aside>")[0]
+        assert "Upload or edit profile photo" not in aside_section
+        assert "Change Password" not in aside_section
+        assert "Sign Out" not in aside_section
+        assert "<span>Project</span>" not in html
         assert "/assign" in html
         assert "Delete" in html
         assert "Regularisation" not in html
@@ -820,6 +947,20 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
                 if n.user_id in user_id_set or n.id not in pre_existing_notif_ids:
                     s.delete(n)
             s.commit()
+            for post_id in temp_engage_ids:
+                for v in s.exec(select(EngagePollVote).where(EngagePollVote.post_id == post_id)).all():
+                    s.delete(v)
+                for o in s.exec(select(EngagePollOption).where(EngagePollOption.post_id == post_id)).all():
+                    s.delete(o)
+                for lk in s.exec(select(EngageLike).where(EngageLike.post_id == post_id)).all():
+                    s.delete(lk)
+                p_obj = s.get(EngagePost, post_id)
+                if p_obj:
+                    s.delete(p_obj)
+            for hid in temp_holiday_ids:
+                h_obj = s.get(Holiday, hid)
+                if h_obj:
+                    s.delete(h_obj)
             for eid in emp_id_set:
                 emp = s.get(Employee, eid)
                 if emp:

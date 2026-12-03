@@ -22,6 +22,7 @@ class Employee(SQLModel, table=True):
     shift_id: Optional[int] = Field(default=None, foreign_key="shifts.id")
     personal_email: Optional[str] = Field(default=None)
     graduation: Optional[str] = Field(default=None)
+    project_name: Optional[str] = Field(default=None)
     work_mode: str = Field(default="On-site")
     location: Optional[str] = Field(default=None)
     profile_pic: Optional[str] = Field(default=None)

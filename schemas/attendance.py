@@ -44,8 +44,41 @@ class AttendanceResponse(BaseModel):
     is_regularised: bool = False
     regularisation_remarks: Optional[str] = None
     remarks: Optional[str] = None
+    is_week_off: bool = False
+    is_holiday: bool = False
+    holiday_name: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class AttendanceCalendarDay(BaseModel):
+    date: date
+    day_name: str
+    is_today: bool = False
+    is_future: bool = False
+    is_week_off: bool = False
+    is_holiday: bool = False
+    holiday_name: Optional[str] = None
+    status: str
+    shift_timing: str
+    check_in: Optional[datetime] = None
+    check_out: Optional[datetime] = None
+    work_hours: float = 0.0
+    is_late: bool = False
+    late_minutes: int = 0
+    late_seconds: int = 0
+    remarks: Optional[str] = None
+
+
+class AttendanceCalendarResponse(BaseModel):
+    year: int
+    month: int
+    month_label: str
+    shift_name: str
+    shift_start_time: str
+    shift_end_time: str
+    full_day_hours: float
+    days: list[AttendanceCalendarDay]
 
 
 class AttendanceClockResponse(BaseModel):

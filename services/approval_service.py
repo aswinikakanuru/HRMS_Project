@@ -32,10 +32,10 @@ def get_visible_employee_ids(
 ) -> Optional[list[int]]:
     """
     Return list of visible Employee IDs for scoped visibility, or None if global access.
-    - CEO / Admin / HR -> None (all employees across departments & managers)
-    - Director (non-CEO Leadership) -> self + direct reports + indirect reports + department
-    - Manager -> strictly self + assigned direct reports (Employee.manager_id == current_emp.id)
-    - Employee -> self + teammates under same manager
+    - CEO / Admin / HR -> None (all employees across departments & projects)
+    - Director (non-CEO Leadership) -> self + reporting subtree + department/project
+    - Manager (Reporting Manager) -> strictly self + direct and indirect reportees under them
+    - Employee -> self + teammates in same Project / Department (+ same manager)
     """
     if is_global_viewer(current_user):
         return None
@@ -44,28 +44,44 @@ def get_visible_employee_ids(
     if not current_emp:
         return []
 
+    def _subtree_ids(root_id: int) -> set[int]:
+        children_map: dict[Optional[int], list[int]] = {}
+        for emp in all_emps:
+            children_map.setdefault(emp.manager_id, []).append(emp.id)
+        seen: set[int] = {root_id}
+        queue = [root_id]
+        while queue:
+            cur = queue.pop(0)
+            for ch_id in children_map.get(cur, []):
+                if ch_id not in seen:
+                    seen.add(ch_id)
+                    queue.append(ch_id)
+        return seen
+
     if current_user.role == "Manager":
-        return [
-            e.id for e in all_emps
-            if e.id == current_emp.id or e.manager_id == current_emp.id
-        ]
+        return list(_subtree_ids(current_emp.id))
+
+    my_proj = (getattr(current_emp, "project_name", None) or "").strip().lower()
 
     if current_user.role == "Leadership":
-        direct_ids = {e.id for e in all_emps if e.manager_id == current_emp.id}
-        return [
-            e.id for e in all_emps
-            if e.id == current_emp.id
-            or e.manager_id == current_emp.id
-            or (e.manager_id in direct_ids)
-            or (current_emp.department_id is not None and e.department_id == current_emp.department_id)
-        ]
+        visible = _subtree_ids(current_emp.id)
+        for e in all_emps:
+            if (current_emp.department_id is not None and e.department_id == current_emp.department_id) or (
+                my_proj and (getattr(e, "project_name", None) or "").strip().lower() == my_proj
+            ):
+                visible.add(e.id)
+        return list(visible)
 
-    if current_emp.manager_id:
-        return [
-            e.id for e in all_emps
-            if e.id == current_emp.id or e.manager_id == current_emp.manager_id
-        ]
-    return [current_emp.id]
+    visible_emp_ids: set[int] = {current_emp.id}
+    for e in all_emps:
+        e_proj = (getattr(e, "project_name", None) or "").strip().lower()
+        if (
+            (current_emp.department_id is not None and e.department_id == current_emp.department_id)
+            or (my_proj and e_proj == my_proj)
+            or (current_emp.manager_id is not None and e.manager_id == current_emp.manager_id)
+        ):
+            visible_emp_ids.add(e.id)
+    return list(visible_emp_ids)
 
 
 def get_initial_approval_state(

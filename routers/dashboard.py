@@ -18,7 +18,7 @@ from models.user import User
 from models.wfh_request import WFHRequest
 from models.leave_type import LeaveType
 from services.approval_service import filter_pending_for_reviewer, get_visible_employee_ids
-from services.attendance_service import _to_ist, evaluate_shift_rules
+from services.attendance_service import _to_ist, evaluate_shift_rules, sync_employee_attendance_days
 from services.employee_service import normalize_work_mode
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -37,7 +37,10 @@ def get_admin_dashboard(
     total_employees = session.exec(select(func.count(Employee.id))).one()
     total_departments = session.exec(select(func.count(Department.id))).one()
     present_today = session.exec(
-        select(func.count(Attendance.id)).where(Attendance.attendance_date == today)
+        select(func.count(Attendance.id)).where(
+            Attendance.attendance_date == today,
+            Attendance.check_in.is_not(None),
+        )
     ).one()
 
     leaves = filter_pending_for_reviewer(
@@ -101,6 +104,7 @@ def get_employee_dashboard(
     current_user: User = Depends(get_current_user),
 ):
     today = datetime.now(IST).date()
+    sync_employee_attendance_days(session, employee.id)
 
     attendance = session.exec(
         select(Attendance).where(
@@ -204,7 +208,7 @@ def get_employee_dashboard(
             "end_time": shift.end_time,
             "grace_period_mins": shift.grace_period_mins,
             "full_day_hours": shift.full_day_hours,
-        } if shift else {"name": "General Shift", "start_time": "09:30", "end_time": "18:00"},
+        } if shift else {"name": "General Shift", "start_time": "09:30", "end_time": "18:30", "full_day_hours": 9.0},
         "today_attendance": {
             "clocked_in": attendance.check_in is not None if attendance else False,
             "check_in": attendance.check_in if attendance else None,

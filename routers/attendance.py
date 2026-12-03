@@ -8,6 +8,7 @@ from dependencies.auth import get_current_employee, get_current_user, require_ro
 from models.employee import Employee
 from models.user import User
 from schemas.attendance import (
+    AttendanceCalendarResponse,
     AttendanceClockResponse,
     AttendanceResponse,
     OvertimeApplyRequest,
@@ -23,7 +24,9 @@ from services.attendance_service import (
     clock_in as clock_in_service,
     clock_out as clock_out_service,
     export_attendance_csv as export_attendance_csv_service,
+    get_my_attendance_calendar as get_my_attendance_calendar_service,
     get_my_attendance_history as get_my_attendance_history_service,
+    get_my_attendance_logs as get_my_attendance_logs_service,
     get_my_overtime as get_my_overtime_service,
     get_my_regularisations as get_my_regularisations_service,
     get_pending_overtime as get_pending_overtime_service,
@@ -68,6 +71,26 @@ def get_my_attendance_history(
     employee: Employee = Depends(get_current_employee),
 ):
     return get_my_attendance_history_service(session, employee.id)
+
+
+@router.get("/logs", response_model=list[AttendanceResponse])
+def get_my_attendance_logs(
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    session: Session = Depends(get_session),
+    employee: Employee = Depends(get_current_employee),
+):
+    return get_my_attendance_logs_service(session, employee.id, year=year, month=month)
+
+
+@router.get("/calendar", response_model=AttendanceCalendarResponse)
+def get_my_attendance_calendar(
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    session: Session = Depends(get_session),
+    employee: Employee = Depends(get_current_employee),
+):
+    return get_my_attendance_calendar_service(session, employee.id, year=year, month=month)
 
 
 @router.get("/team", response_model=list[AttendanceResponse])

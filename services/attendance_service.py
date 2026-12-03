@@ -1,3 +1,4 @@
+import calendar
 import csv
 import io
 from datetime import date, datetime, timedelta, timezone
@@ -9,11 +10,16 @@ from sqlmodel import Session, select
 from models.attendance import Attendance
 from models.department import Department
 from models.employee import Employee
+from models.holiday import Holiday
+from models.leave_request import LeaveRequest
 from models.overtime_request import OvertimeRequest
 from models.regularisation_request import RegularisationRequest
 from models.shift import Shift
 from models.user import User
+from models.wfh_request import WFHRequest
 from schemas.attendance import (
+    AttendanceCalendarDay,
+    AttendanceCalendarResponse,
     AttendanceResponse,
     OvertimeApplyRequest,
     OvertimeResponse,
@@ -74,14 +80,14 @@ def evaluate_shift_rules(
     check_out: Optional[datetime] = None,
 ) -> dict:
     """
-    Evaluate Late-In / Early-Out against shift timings (e.g. 09:30 - 18:00),
+    Evaluate Late-In / Early-Out against shift timings (e.g. 09:30 - 18:30),
     calculate elapsed time between Clock-In and Clock-Out, and mark Present.
     """
     grace_mins = shift.grace_period_mins if shift else 0
-    full_hours = shift.full_day_hours if shift else 8.5
+    full_hours = shift.full_day_hours if shift else 9.0
 
     start_str = shift.start_time if shift else "09:30"
-    end_str = shift.end_time if shift else "18:00"
+    end_str = shift.end_time if shift else "18:30"
     sh, sm = _parse_hhmm(start_str)
     eh, em = _parse_hhmm(end_str)
 
@@ -140,16 +146,35 @@ def _get_employee_shift(session: Session, employee_id: int) -> Optional[Shift]:
     return session.exec(select(Shift).where(Shift.code == "GS")).first()
 
 
-def _format_attendance(session: Session, att: Attendance) -> AttendanceResponse:
+def _format_attendance(
+    session: Session,
+    att: Attendance,
+    holiday_map: Optional[dict[date, Holiday]] = None,
+) -> AttendanceResponse:
     emp = session.get(Employee, att.employee_id)
     dept = session.get(Department, emp.department_id) if emp and emp.department_id else None
     shift = session.get(Shift, att.shift_id) if att.shift_id else _get_employee_shift(session, att.employee_id)
-    # Normalize legacy Half Day status to Present/Absent for clean display
-    display_status = "Present" if att.check_in else "Absent"
-    if att.status in ["On Time", "Late", "Present", "Absent"]:
-        display_status = "Present" if att.check_in else "Absent"
-    elif att.status == "Half Day" and att.check_in:
+    if holiday_map is None:
+        h_row = session.exec(select(Holiday).where(Holiday.holiday_date == att.attendance_date)).first()
+    else:
+        h_row = holiday_map.get(att.attendance_date)
+
+    is_holiday = h_row is not None
+    holiday_name = h_row.name if h_row else None
+    is_week_off = att.attendance_date.weekday() in (5, 6)
+
+    if att.check_in:
         display_status = "Present"
+    elif is_holiday:
+        display_status = "Holiday"
+    elif is_week_off:
+        display_status = "Week Off"
+    elif att.status in ("On Leave", "Leave"):
+        display_status = "On Leave"
+    elif att.status == "WFH":
+        display_status = "WFH"
+    else:
+        display_status = "Absent"
 
     calc_hours = att.work_hours or 0.0
     if att.check_in and att.check_out and calc_hours == 0.0:
@@ -191,6 +216,9 @@ def _format_attendance(session: Session, att: Attendance) -> AttendanceResponse:
         is_regularised=bool(att.is_regularised),
         regularisation_remarks=att.regularisation_remarks,
         remarks=att.remarks,
+        is_week_off=is_week_off,
+        is_holiday=is_holiday,
+        holiday_name=holiday_name,
     )
 
 
@@ -213,7 +241,7 @@ def clock_in(session: Session, employee_id: int) -> dict:
 
     shift = _get_employee_shift(session, employee_id)
     rules = evaluate_shift_rules(shift, now_ist, None)
-    shift_label = f"{shift.name} ({shift.start_time}-{shift.end_time})" if shift else "09:30-18:00"
+    shift_label = f"{shift.name} ({shift.start_time}-{shift.end_time})" if shift else "09:30-18:30"
     if rules["is_late"]:
         remarks = f"Late login by {format_hms(rules['late_seconds'])} at {now_ist.strftime('%I:%M:%S %p')} IST ({shift_label})"
     else:
@@ -299,7 +327,150 @@ def clock_out(session: Session, employee_id: int) -> dict:
     return {"action": "CLOCK_OUT_SUCCESS", "attendance": _format_attendance(session, attendance)}
 
 
+def _collect_employee_leave_wfh_dates(
+    session: Session,
+    employee_id: int,
+    range_start: date,
+    range_end: date,
+) -> tuple[set[date], set[date]]:
+    leave_dates: set[date] = set()
+    wfh_dates: set[date] = set()
+
+    approved_leaves = session.exec(
+        select(LeaveRequest).where(
+            LeaveRequest.employee_id == employee_id,
+            LeaveRequest.status == "approved",
+            LeaveRequest.end_date >= range_start,
+            LeaveRequest.start_date <= range_end,
+        )
+    ).all()
+    for lr in approved_leaves:
+        cur = max(lr.start_date, range_start)
+        end = min(lr.end_date, range_end)
+        while cur <= end:
+            leave_dates.add(cur)
+            cur += timedelta(days=1)
+
+    approved_wfhs = session.exec(
+        select(WFHRequest).where(
+            WFHRequest.employee_id == employee_id,
+            WFHRequest.status == "approved",
+            WFHRequest.end_date >= range_start,
+            WFHRequest.start_date <= range_end,
+        )
+    ).all()
+    for wr in approved_wfhs:
+        cur = max(wr.start_date, range_start)
+        end = min(wr.end_date, range_end)
+        while cur <= end:
+            wfh_dates.add(cur)
+            cur += timedelta(days=1)
+
+    return leave_dates, wfh_dates
+
+
+def _compute_day_non_clock_status(
+    d: date,
+    holiday_map: dict[date, Holiday],
+    leave_dates: set[date],
+    wfh_dates: set[date],
+) -> tuple[str, str]:
+    if d in holiday_map:
+        return "Holiday", f"Holiday: {holiday_map[d].name}"
+    if d.weekday() in (5, 6):
+        return "Week Off", "Weekly Off"
+    if d in leave_dates:
+        return "On Leave", "Approved Leave"
+    if d in wfh_dates:
+        return "WFH", "Approved Work From Home"
+    return "Absent", "Not clocked in"
+
+
+def sync_employee_attendance_days(
+    session: Session,
+    employee_id: int,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+) -> dict[date, Holiday]:
+    """
+    Automatically ensure every calendar day up to today (IST) has an attendance row
+    marking Holiday, Week Off, On Leave, WFH, or Absent if the employee has not clocked in.
+    Runs automatically as dates advance without overwriting any existing clock-in record.
+    """
+    today_ist = get_now_ist().date()
+    emp = session.get(Employee, employee_id)
+    holiday_map = {h.holiday_date: h for h in session.exec(select(Holiday)).all()}
+    if not emp:
+        return holiday_map
+
+    default_start = date(today_ist.year, today_ist.month, 1)
+    effective_start = start_date or max(emp.joining_date, default_start)
+    if effective_start < emp.joining_date:
+        effective_start = emp.joining_date
+    effective_end = min(end_date or today_ist, today_ist)
+    if effective_start > effective_end:
+        if end_date is None and start_date is None:
+            effective_start = today_ist
+            effective_end = today_ist
+        else:
+            return holiday_map
+
+    shift = _get_employee_shift(session, employee_id)
+    leave_dates, wfh_dates = _collect_employee_leave_wfh_dates(session, employee_id, effective_start, effective_end)
+    existing_rows = {
+        r.attendance_date: r
+        for r in session.exec(
+            select(Attendance).where(
+                Attendance.employee_id == employee_id,
+                Attendance.attendance_date >= effective_start,
+                Attendance.attendance_date <= effective_end,
+            )
+        ).all()
+    }
+
+    changed = False
+    cur = effective_start
+    while cur <= effective_end:
+        auto_status, auto_remarks = _compute_day_non_clock_status(cur, holiday_map, leave_dates, wfh_dates)
+        row = existing_rows.get(cur)
+        if not row:
+            session.add(
+                Attendance(
+                    employee_id=employee_id,
+                    shift_id=shift.id if shift else None,
+                    attendance_date=cur,
+                    status=auto_status,
+                    remarks=auto_remarks,
+                )
+            )
+            changed = True
+        elif row.check_in is None and (row.status != auto_status or row.remarks != auto_remarks):
+            row.status = auto_status
+            row.remarks = auto_remarks
+            session.add(row)
+            changed = True
+        cur += timedelta(days=1)
+
+    if changed:
+        session.commit()
+    return holiday_map
+
+
+def sync_all_active_employees_today(session: Session) -> None:
+    """Called on server startup to materialize today's attendance state (Holiday/Week Off/Absent) automatically."""
+    today_ist = get_now_ist().date()
+    emps = session.exec(select(Employee).where(Employee.employee_status == "active")).all()
+    for emp in emps:
+        sync_employee_attendance_days(
+            session,
+            emp.id,
+            start_date=max(emp.joining_date, date(today_ist.year, today_ist.month, 1)),
+            end_date=today_ist,
+        )
+
+
 def get_today_attendance(session: Session, employee_id: int) -> AttendanceResponse:
+    holiday_map = sync_employee_attendance_days(session, employee_id)
     today_ist = get_now_ist().date()
     attendance = session.exec(
         select(Attendance).where(
@@ -309,16 +480,178 @@ def get_today_attendance(session: Session, employee_id: int) -> AttendanceRespon
     ).first()
     if not attendance:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not clocked in today")
-    return _format_attendance(session, attendance)
+    return _format_attendance(session, attendance, holiday_map=holiday_map)
 
 
 def get_my_attendance_history(session: Session, employee_id: int) -> list[AttendanceResponse]:
+    today_ist = get_now_ist().date()
+    holiday_map = sync_employee_attendance_days(session, employee_id)
     records = session.exec(
         select(Attendance)
-        .where(Attendance.employee_id == employee_id)
+        .where(
+            Attendance.employee_id == employee_id,
+            Attendance.attendance_date <= today_ist,
+        )
         .order_by(Attendance.attendance_date.desc())
     ).all()
-    return [_format_attendance(session, r) for r in records]
+    return [_format_attendance(session, r, holiday_map=holiday_map) for r in records]
+
+
+def get_my_attendance_logs(
+    session: Session,
+    employee_id: int,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+) -> list[AttendanceResponse]:
+    today_ist = get_now_ist().date()
+    target_year = year or today_ist.year
+    target_month = month or today_ist.month
+    if target_month < 1 or target_month > 12:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Month must be between 1 and 12")
+
+    month_start = date(target_year, target_month, 1)
+    month_end = date(target_year, target_month, calendar.monthrange(target_year, target_month)[1])
+    range_end = min(month_end, today_ist)
+    if month_start > today_ist:
+        return []
+
+    holiday_map = sync_employee_attendance_days(session, employee_id, start_date=month_start, end_date=range_end)
+    records = session.exec(
+        select(Attendance)
+        .where(
+            Attendance.employee_id == employee_id,
+            Attendance.attendance_date >= month_start,
+            Attendance.attendance_date <= range_end,
+        )
+        .order_by(Attendance.attendance_date.desc())
+    ).all()
+    return [_format_attendance(session, r, holiday_map=holiday_map) for r in records]
+
+
+def get_my_attendance_calendar(
+    session: Session,
+    employee_id: int,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+) -> AttendanceCalendarResponse:
+    today_ist = get_now_ist().date()
+    target_year = year or today_ist.year
+    target_month = month or today_ist.month
+    if target_month < 1 or target_month > 12:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Month must be between 1 and 12")
+
+    month_start = date(target_year, target_month, 1)
+    days_in_month = calendar.monthrange(target_year, target_month)[1]
+    month_end = date(target_year, target_month, days_in_month)
+
+    sync_end = min(month_end, today_ist)
+    holiday_map = (
+        sync_employee_attendance_days(session, employee_id, start_date=month_start, end_date=sync_end)
+        if month_start <= sync_end
+        else {h.holiday_date: h for h in session.exec(select(Holiday)).all()}
+    )
+
+    emp = session.get(Employee, employee_id)
+    shift = _get_employee_shift(session, employee_id)
+    start_str = shift.start_time if shift else "09:30"
+    end_str = shift.end_time if shift else "18:30"
+    full_hours = shift.full_day_hours if shift else 9.0
+    shift_timing = f"{start_str} - {end_str}"
+
+    leave_dates, wfh_dates = _collect_employee_leave_wfh_dates(session, employee_id, month_start, month_end)
+    att_rows = {
+        r.attendance_date: r
+        for r in session.exec(
+            select(Attendance).where(
+                Attendance.employee_id == employee_id,
+                Attendance.attendance_date >= month_start,
+                Attendance.attendance_date <= month_end,
+            )
+        ).all()
+    }
+
+    cal_days: list[AttendanceCalendarDay] = []
+    cur = month_start
+    while cur <= month_end:
+        is_future = cur > today_ist
+        is_today = cur == today_ist
+        is_week_off = cur.weekday() in (5, 6)
+        h_row = holiday_map.get(cur)
+        is_holiday = h_row is not None
+        holiday_name = h_row.name if h_row else None
+        att = att_rows.get(cur)
+
+        if att and att.check_in:
+            formatted = _format_attendance(session, att, holiday_map=holiday_map)
+            cal_days.append(
+                AttendanceCalendarDay(
+                    date=cur,
+                    day_name=cur.strftime("%a"),
+                    is_today=is_today,
+                    is_future=is_future,
+                    is_week_off=is_week_off,
+                    is_holiday=is_holiday,
+                    holiday_name=holiday_name,
+                    status=formatted.status,
+                    shift_timing=shift_timing,
+                    check_in=formatted.check_in,
+                    check_out=formatted.check_out,
+                    work_hours=formatted.work_hours,
+                    is_late=formatted.is_late,
+                    late_minutes=formatted.late_minutes,
+                    late_seconds=formatted.late_seconds,
+                    remarks=formatted.remarks,
+                )
+            )
+        else:
+            if is_holiday:
+                st = "Holiday"
+                rem = f"Holiday: {holiday_name}"
+            elif is_week_off:
+                st = "Week Off"
+                rem = "Weekly Off"
+            elif cur in leave_dates:
+                st = "On Leave"
+                rem = "Approved Leave"
+            elif cur in wfh_dates:
+                st = "WFH"
+                rem = "Work From Home"
+            elif emp and cur < emp.joining_date:
+                st = "Upcoming" if is_future else "Before Joining"
+                rem = None
+            elif is_future:
+                st = "Scheduled"
+                rem = None
+            else:
+                st = "Absent"
+                rem = "Not clocked in"
+
+            cal_days.append(
+                AttendanceCalendarDay(
+                    date=cur,
+                    day_name=cur.strftime("%a"),
+                    is_today=is_today,
+                    is_future=is_future,
+                    is_week_off=is_week_off,
+                    is_holiday=is_holiday,
+                    holiday_name=holiday_name,
+                    status=st,
+                    shift_timing=shift_timing,
+                    remarks=rem,
+                )
+            )
+        cur += timedelta(days=1)
+
+    return AttendanceCalendarResponse(
+        year=target_year,
+        month=target_month,
+        month_label=month_start.strftime("%b %Y"),
+        shift_name=shift.name if shift else "General Shift",
+        shift_start_time=start_str,
+        shift_end_time=end_str,
+        full_day_hours=full_hours,
+        days=cal_days,
+    )
 
 
 def get_team_attendance(

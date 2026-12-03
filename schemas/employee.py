@@ -22,6 +22,7 @@ class EmployeeCreate(BaseModel):
     phone: Optional[str] = None
     date_of_birth: Optional[date] = None
     graduation: Optional[str] = None
+    project_name: Optional[str] = None
     work_mode: Optional[str] = None
     location: Optional[str] = None
     joining_date: date
@@ -32,7 +33,7 @@ class EmployeeCreate(BaseModel):
     shift_id: Optional[int] = None
     employee_status: str = "active"
 
-    @field_validator("personal_email", "phone", "graduation", "work_mode", "location", "date_of_birth", mode="before")
+    @field_validator("personal_email", "phone", "graduation", "project_name", "work_mode", "location", "date_of_birth", mode="before")
     @classmethod
     def normalize_optional(cls, v):
         return _empty_to_none(v)
@@ -55,6 +56,7 @@ class EmployeeUpdate(BaseModel):
     phone: Optional[str] = None
     date_of_birth: Optional[date] = None
     graduation: Optional[str] = None
+    project_name: Optional[str] = None
     work_mode: Optional[str] = None
     location: Optional[str] = None
     joining_date: Optional[date] = None
@@ -67,7 +69,7 @@ class EmployeeUpdate(BaseModel):
     shift_id: Optional[int] = None
     employee_status: Optional[str] = None
 
-    @field_validator("personal_email", "phone", "graduation", "work_mode", "location", "date_of_birth", mode="before")
+    @field_validator("personal_email", "phone", "graduation", "project_name", "work_mode", "location", "date_of_birth", mode="before")
     @classmethod
     def normalize_optional(cls, v):
         return _empty_to_none(v)
@@ -96,6 +98,12 @@ class EmployeeHRAssignment(BaseModel):
     designation_id: Optional[int] = None
     manager_id: Optional[int] = None
     hr_id: Optional[int] = None
+    project_name: Optional[str] = None
+
+    @field_validator("project_name", mode="before")
+    @classmethod
+    def normalize_project(cls, v):
+        return _empty_to_none(v)
 
 
 class EmployeeResponse(BaseModel):
@@ -109,6 +117,7 @@ class EmployeeResponse(BaseModel):
     phone: Optional[str] = None
     date_of_birth: Optional[date] = None
     graduation: Optional[str] = None
+    project_name: Optional[str] = None
     work_mode: str = "On-site"
     location: Optional[str] = None
     joining_date: date
@@ -156,6 +165,7 @@ class OrganizationDirectoryItem(BaseModel):
     department_id: Optional[int] = None
     department_name: Optional[str] = None
     designation_title: Optional[str] = None
+    project_name: Optional[str] = None
     manager_id: Optional[int] = None
     manager_name: Optional[str] = None
     location: Optional[str] = None
@@ -173,6 +183,7 @@ class OrganizationTreeNode(BaseModel):
     department_id: Optional[int] = None
     department_name: Optional[str] = None
     designation_title: Optional[str] = None
+    project_name: Optional[str] = None
     manager_id: Optional[int] = None
     location: Optional[str] = None
     work_mode: str = "On-site"
