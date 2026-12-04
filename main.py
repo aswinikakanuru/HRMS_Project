@@ -24,6 +24,7 @@ from routers.dashboard import router as dashboard_router
 from routers.holiday import router as holiday_router
 from routers.helpdesk import router as helpdesk_router
 from routers.engage import router as engage_router
+from routers.performance import router as performance_router
 
 
 @asynccontextmanager
@@ -64,6 +65,7 @@ app.include_router(dashboard_router)
 app.include_router(holiday_router)
 app.include_router(helpdesk_router)
 app.include_router(engage_router)
+app.include_router(performance_router)
 
 if os.path.exists("frontend"):
     app.mount("/static", StaticFiles(directory="frontend"), name="static")

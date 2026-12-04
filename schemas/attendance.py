@@ -81,6 +81,30 @@ class AttendanceCalendarResponse(BaseModel):
     days: list[AttendanceCalendarDay]
 
 
+class TeamTodayPerson(BaseModel):
+    id: int
+    employee_code: str
+    name: str
+    email: str
+    department_name: Optional[str] = None
+    designation_title: Optional[str] = None
+    profile_pic: Optional[str] = None
+    check_in: Optional[datetime] = None
+    is_late: bool = False
+    late_minutes: int = 0
+    late_seconds: int = 0
+
+
+class TeamTodaySummaryResponse(BaseModel):
+    today_date: date
+    on_time_count: int
+    late_arrivals_count: int
+    not_in_yet_count: int
+    employees_on_time: list[TeamTodayPerson]
+    late_arrivals: list[TeamTodayPerson]
+    not_in_yet: list[TeamTodayPerson]
+
+
 class AttendanceClockResponse(BaseModel):
     action: str
     attendance: AttendanceResponse

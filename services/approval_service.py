@@ -184,15 +184,6 @@ def notify_initial_approvers(
         mgr = session.get(Employee, requester_emp.manager_id)
         if mgr and mgr.user_id:
             send_notification(session, mgr.user_id, title, message)
-        if requester_emp.hr_id and requester_emp.hr_id != requester_emp.manager_id:
-            hr_emp = session.get(Employee, requester_emp.hr_id)
-            if hr_emp and hr_emp.user_id:
-                send_notification(
-                    session,
-                    hr_emp.user_id,
-                    f"Request Sent (Awaiting Manager): {title}",
-                    message,
-                )
     elif initial_status == "pending_hr":
         hr_users = _get_assigned_hr_users(session, requester_emp)
         for hr_u in hr_users:

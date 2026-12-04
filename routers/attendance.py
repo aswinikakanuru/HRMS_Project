@@ -17,6 +17,7 @@ from schemas.attendance import (
     RegularisationApplyRequest,
     RegularisationResponse,
     RegularisationReviewRequest,
+    TeamTodaySummaryResponse,
 )
 from services.attendance_service import (
     apply_overtime as apply_overtime_service,
@@ -32,6 +33,7 @@ from services.attendance_service import (
     get_pending_overtime as get_pending_overtime_service,
     get_pending_regularisations as get_pending_regularisations_service,
     get_team_attendance as get_team_attendance_service,
+    get_team_today_summary as get_team_today_summary_service,
     get_today_attendance as get_today_attendance_service,
     review_overtime as review_overtime_service,
     review_regularisation as review_regularisation_service,
@@ -103,6 +105,15 @@ def get_team_attendance(
     current_emp: Employee = Depends(get_current_employee),
 ):
     return get_team_attendance_service(session, current_user, current_emp, q=q, department_id=department_id, manager_id=manager_id)
+
+
+@router.get("/team-today-summary", response_model=TeamTodaySummaryResponse)
+def get_team_today_summary(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    return get_team_today_summary_service(session, current_user, current_emp)
 
 
 @router.get("/export-csv")

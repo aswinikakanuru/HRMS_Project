@@ -6,11 +6,11 @@ from sqlmodel import Session, select
 from database import get_session
 from dependencies.auth import get_current_employee, get_current_user
 from models.department import Department
+from models.designation import Designation
 from models.employee import Employee
 from models.helpdesk import HelpDeskTicket
 from models.user import User
 from schemas.helpdesk import HelpDeskCreate, HelpDeskResponse, HelpDeskUpdate
-from services.approval_service import is_ceo_user
 from services.notification_service import send_notification
 
 router = APIRouter(prefix="/helpdesk", tags=["Help Desk"])
@@ -118,10 +118,19 @@ def _resolve_target_team(category: str, issue_type: Optional[str] = None) -> str
 
 
 def _is_it_employee(session: Session, emp: Optional[Employee]) -> bool:
-    if not emp or not emp.department_id:
+    if not emp:
         return False
-    dept = session.get(Department, emp.department_id)
-    return bool(dept and (dept.name or "").strip().lower() == "it")
+    if emp.department_id:
+        dept = session.get(Department, emp.department_id)
+        dname = (dept.name or "").strip().lower() if dept else ""
+        if dname in {"it", "it & systems", "it and systems", "it support", "information technology"} or dname.startswith("it "):
+            return True
+    if emp.designation_id:
+        desig = session.get(Designation, emp.designation_id)
+        dtitle = (desig.title or "").strip().lower() if desig else ""
+        if dtitle.startswith("it ") or "it systems" in dtitle or "it support" in dtitle:
+            return True
+    return False
 
 
 def _resolve_recipients(
@@ -137,21 +146,18 @@ def _resolve_recipients(
         return (e, u)
 
     if team == "IT":
-        it_dept = session.exec(select(Department).where(Department.name == "IT")).first()
-        if it_dept:
-            it_emps = session.exec(select(Employee).where(Employee.department_id == it_dept.id).order_by(Employee.id)).all()
-            it_mgrs: list[tuple[Optional[Employee], User]] = []
-            it_staff: list[tuple[Optional[Employee], User]] = []
-            for e in it_emps:
-                if not e.user_id:
-                    continue
-                u = session.get(User, e.user_id)
-                if u and u.is_active:
-                    if u.role == "Manager":
-                        it_mgrs.append((e, u))
-                    else:
-                        it_staff.append((e, u))
-            pairs = it_mgrs or it_staff
+        it_mgrs: list[tuple[Optional[Employee], User]] = []
+        it_staff: list[tuple[Optional[Employee], User]] = []
+        for e in session.exec(select(Employee).where(Employee.employee_status == "active").order_by(Employee.id)).all():
+            if not _is_it_employee(session, e) or not e.user_id:
+                continue
+            u = session.get(User, e.user_id)
+            if u and u.is_active:
+                if u.role in {"Manager", "Admin"}:
+                    it_mgrs.append((e, u))
+                else:
+                    it_staff.append((e, u))
+        pairs = it_mgrs or it_staff
     elif team == "HR":
         if requester_emp and requester_emp.hr_id:
             hr_emp = session.get(Employee, requester_emp.hr_id)
@@ -207,15 +213,16 @@ def _can_access_ticket(
     user: User,
     emp: Optional[Employee],
 ) -> bool:
-    if user.role == "Admin" or is_ceo_user(user):
-        return True
+    """Strictly restrict ticket visibility & updates ONLY to the assigned handler/team (not unrelated Managers/CEO/Admins)."""
     team = ticket.assigned_team or _resolve_target_team(ticket.category, ticket.issue_type)
     if emp and ticket.assigned_to_employee_id == emp.id:
         return True
-    if team == "IT" and _is_it_employee(session, emp):
-        return True
-    if team == "HR" and user.role == "HR" and ticket.assigned_to_employee_id is None:
-        return True
+    if team == "IT":
+        return _is_it_employee(session, emp)
+    if team == "HR":
+        return user.role == "HR" and ticket.assigned_to_employee_id is None
+    if team == "Admin":
+        return user.role == "Admin"
     return False
 
 

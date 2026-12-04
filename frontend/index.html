@@ -39,7 +39,7 @@ const API_BASE = window.location.origin.includes(':8000')
   : 'http://127.0.0.1:8000';
 
 async function api(endpoint, method = 'GET', body = null) {
-  const token = localStorage.getItem('hrms_token');
+  const token = sessionStorage.getItem('hrms_token');
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   const headers = isFormData ? {} : { 'Content-Type': 'application/json' };
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -48,11 +48,15 @@ async function api(endpoint, method = 'GET', body = null) {
   if (body && method !== 'GET') config.body = isFormData ? body : JSON.stringify(body);
 
   const res = await fetch(`${API_BASE}${endpoint}`, config);
-  if (res.status === 401) {
-    localStorage.removeItem('hrms_token');
-    localStorage.removeItem('hrms_user');
-    localStorage.removeItem('hrms_employee');
-    window.location.reload();
+  const isLoginCall = typeof endpoint === 'string' && endpoint.startsWith('/auth/login');
+  if (res.status === 401 && !isLoginCall) {
+    if (sessionStorage.getItem('hrms_token')) {
+      sessionStorage.removeItem('hrms_token');
+      sessionStorage.removeItem('hrms_user');
+      sessionStorage.removeItem('hrms_employee');
+      sessionStorage.removeItem('hrms_active_tab');
+      window.dispatchEvent(new Event('hrms-unauthorized'));
+    }
     throw new Error('Session expired');
   }
 
@@ -393,15 +397,15 @@ function ForceChangePasswordPage({ user, token, onPasswordChanged, onLogout, sho
 }
 
 function App() {
-  const [token, setToken] = useState(localStorage.getItem('hrms_token') || '');
+  const [token, setToken] = useState(() => sessionStorage.getItem('hrms_token') || '');
   const [user, setUser] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('hrms_user')) || null; } catch { return null; }
+    try { return JSON.parse(sessionStorage.getItem('hrms_user')) || null; } catch { return null; }
   });
   const [employee, setEmployee] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('hrms_employee')) || null; } catch { return null; }
+    try { return JSON.parse(sessionStorage.getItem('hrms_employee')) || null; } catch { return null; }
   });
 
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeTab, setActiveTab] = useState(() => sessionStorage.getItem('hrms_active_tab') || 'dashboard');
   const [toast, setToast] = useState(null);
   const [unreadNotifsCount, setUnreadNotifsCount] = useState(0);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -446,7 +450,7 @@ function App() {
 
   const handleEmployeeUpdate = (updatedEmp) => {
     setEmployee(updatedEmp);
-    localStorage.setItem('hrms_employee', JSON.stringify(updatedEmp));
+    sessionStorage.setItem('hrms_employee', JSON.stringify(updatedEmp));
   };
 
   const showToast = (message, type = 'success') => {
@@ -458,9 +462,11 @@ function App() {
     setToken(authToken);
     setUser(authUser);
     setEmployee(authEmp);
-    localStorage.setItem('hrms_token', authToken);
-    localStorage.setItem('hrms_user', JSON.stringify(authUser));
-    localStorage.setItem('hrms_employee', JSON.stringify(authEmp));
+    setActiveTab('dashboard');
+    sessionStorage.setItem('hrms_token', authToken);
+    sessionStorage.setItem('hrms_user', JSON.stringify(authUser));
+    sessionStorage.setItem('hrms_employee', JSON.stringify(authEmp));
+    sessionStorage.setItem('hrms_active_tab', 'dashboard');
     if (authUser?.must_change_password) {
       showToast('Please change your one-time password to continue', 'info');
     } else {
@@ -469,14 +475,64 @@ function App() {
   };
 
   const handleLogout = () => {
+    sessionStorage.removeItem('hrms_token');
+    sessionStorage.removeItem('hrms_user');
+    sessionStorage.removeItem('hrms_employee');
+    sessionStorage.removeItem('hrms_active_tab');
     localStorage.removeItem('hrms_token');
     localStorage.removeItem('hrms_user');
     localStorage.removeItem('hrms_employee');
     setToken('');
     setUser(null);
     setEmployee(null);
+    setActiveTab('dashboard');
     showToast('Signed out', 'info');
   };
+
+  useEffect(() => {
+    if (token) {
+      sessionStorage.setItem('hrms_active_tab', activeTab);
+    }
+  }, [activeTab, token]);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      sessionStorage.removeItem('hrms_token');
+      sessionStorage.removeItem('hrms_user');
+      sessionStorage.removeItem('hrms_employee');
+      sessionStorage.removeItem('hrms_active_tab');
+      setToken('');
+      setUser(null);
+      setEmployee(null);
+      setActiveTab('dashboard');
+    };
+    window.addEventListener('hrms-unauthorized', onUnauthorized);
+    return () => window.removeEventListener('hrms-unauthorized', onUnauthorized);
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    const refreshSession = async () => {
+      try {
+        const res = await api('/auth/refresh', 'POST');
+        if (!cancelled && res && res.access_token) {
+          sessionStorage.setItem('hrms_token', res.access_token);
+          setToken(res.access_token);
+        }
+      } catch {}
+    };
+    const refreshInterval = setInterval(refreshSession, 10 * 60 * 1000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshSession();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelled = true;
+      clearInterval(refreshInterval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [token]);
 
   const fetchNotificationCount = useCallback(async () => {
     if (!token || user?.must_change_password) return;
@@ -545,6 +601,7 @@ function App() {
     { id: 'holidays', label: 'Holidays', icon: 'M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z' },
     { id: 'organization', label: 'Organization', icon: 'M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4' },
     { id: 'notifications', label: 'Inbox', badge: unreadNotifsCount, icon: 'M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9' },
+    { id: 'performance', label: 'Performance', icon: 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6' },
   ];
 
   const roleBadge = user?.leadership_title ? `${user.role} · ${user.leadership_title}` : user?.role;
@@ -780,7 +837,8 @@ function App() {
           {activeTab === 'helpdesk' && <HelpDeskTab user={user} employee={employee} showToast={showToast} />}
           {activeTab === 'holidays' && <HolidaysTab isAdminOrHR={isAdminOrHR} showToast={showToast} />}
           {activeTab === 'organization' && <OrganizationTab user={user} showToast={showToast} />}
-          {activeTab === 'notifications' && <NotificationsTab onUpdate={fetchNotificationCount} showToast={showToast} />}
+          {activeTab === 'notifications' && <NotificationsTab onUpdate={fetchNotificationCount} onSetUnreadCount={setUnreadNotifsCount} showToast={showToast} />}
+          {activeTab === 'performance' && <PerformanceTab user={user} employee={employee} isApprover={isApprover} showToast={showToast} />}
         </main>
       </div>
 
@@ -923,7 +981,7 @@ function LoginPage({ onLoginSuccess, showToast }) {
     setLoading(true);
     try {
       const res = await api('/auth/login-json', 'POST', { email, password });
-      localStorage.setItem('hrms_token', res.access_token);
+      sessionStorage.setItem('hrms_token', res.access_token);
       const authUser = await api('/auth/getuser');
       let authEmp = null;
       if (!authUser?.must_change_password) {
@@ -2906,6 +2964,15 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
   const [mgrFilter, setMgrFilter] = useState('');
   const [projectFilter, setProjectFilter] = useState('');
   const [groupBy, setGroupBy] = useState('department');
+  const [todaySummary, setTodaySummary] = useState({
+    on_time_count: 0,
+    late_arrivals_count: 0,
+    not_in_yet_count: 0,
+    employees_on_time: [],
+    late_arrivals: [],
+    not_in_yet: [],
+  });
+  const [summaryModal, setSummaryModal] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
 
   const [code, setCode] = useState('');
@@ -2953,12 +3020,18 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
       if (dId) url += `&department_id=${dId}`;
       if (mId) url += `&manager_id=${mId}`;
       if (proj) url += `&project=${encodeURIComponent(proj)}`;
-      const [emps, depts, desigs] = await Promise.all([api(url), api('/departments/'), api('/designations/')]);
+      const [emps, depts, desigs, tSum] = await Promise.all([
+        api(url),
+        api('/departments/'),
+        api('/designations/'),
+        api('/attendance/team-today-summary').catch(() => null),
+      ]);
       setEmployees(emps);
       if (!search && !dId && !mId && !proj) setAllEmployees(emps);
       else if (isAdminOnly || isHROnly || allEmployees.length === 0) api('/employees/?scope=auto').then(setAllEmployees).catch(() => {});
       setDepartments(depts);
       setDesignations(desigs);
+      if (tSum) setTodaySummary(tSum);
     } catch {}
   }, [q, deptFilter, mgrFilter, projectFilter, isAdminOnly, isHROnly, allEmployees.length]);
 
@@ -3132,6 +3205,79 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
 
   return (
     <div className="space-y-6">
+      {/* Keka-Style Today Team Attendance Summary Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col justify-between gap-4">
+          <div className="text-xs font-semibold text-slate-600">Employees On Time today</div>
+          <div className="flex items-end justify-between gap-3">
+            <div className="text-3xl font-extrabold text-slate-900">{todaySummary?.on_time_count ?? 0}</div>
+            <button
+              type="button"
+              onClick={() => setSummaryModal('on_time')}
+              className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
+            >
+              View Employees
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col justify-between gap-4">
+          <div className="text-xs font-semibold text-slate-600">Late Arrivals today</div>
+          <div className="flex items-end justify-between gap-3">
+            <div className="text-3xl font-extrabold text-slate-900">{todaySummary?.late_arrivals_count ?? 0}</div>
+            <button
+              type="button"
+              onClick={() => setSummaryModal('late')}
+              className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
+            >
+              View Employees
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-600">Not in yet today</span>
+            {(todaySummary?.not_in_yet_count ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => setSummaryModal('not_in')}
+                className="text-[11px] font-semibold text-indigo-600 hover:underline"
+              >
+                View All ({todaySummary.not_in_yet_count})
+              </button>
+            )}
+          </div>
+          {(todaySummary?.not_in_yet || []).length === 0 ? (
+            <div className="text-xs text-slate-400 py-2">Everyone has clocked in today.</div>
+          ) : (
+            <div className="flex items-center gap-3 overflow-x-auto pb-1">
+              {todaySummary.not_in_yet.slice(0, 5).map(p => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setSummaryModal('not_in')}
+                  className="flex flex-col items-center gap-1 min-w-[52px] max-w-[56px] group"
+                  title={`${p.name}${p.department_name ? ` · ${p.department_name}` : ''}`}
+                >
+                  <Avatar name={p.name} src={p.profile_pic} sizeClass="w-9 h-9 text-xs ring-2 ring-white shadow-sm group-hover:ring-indigo-200 transition" />
+                  <span className="text-[10px] text-slate-600 font-medium truncate w-full text-center">{p.name}</span>
+                </button>
+              ))}
+              {todaySummary.not_in_yet.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setSummaryModal('not_in')}
+                  className="text-[11px] font-semibold text-indigo-600 hover:underline whitespace-nowrap pl-1"
+                >
+                  +{todaySummary.not_in_yet.length - 5} more
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
       <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900">Team Directory</h2>
@@ -3302,6 +3448,73 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
       )}
 
       {/* Admin-Only Add Employee & One-Time Password Modal */}
+      {summaryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl my-8">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-base font-bold text-slate-900">
+                {summaryModal === 'on_time'
+                  ? `Employees On Time today (${todaySummary?.on_time_count ?? 0})`
+                  : summaryModal === 'late'
+                  ? `Late Arrivals today (${todaySummary?.late_arrivals_count ?? 0})`
+                  : `Not in yet today (${todaySummary?.not_in_yet_count ?? 0})`}
+              </h3>
+              <button type="button" onClick={() => setSummaryModal(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+            </div>
+            <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
+              {(() => {
+                const list = summaryModal === 'on_time'
+                  ? (todaySummary?.employees_on_time || [])
+                  : summaryModal === 'late'
+                  ? (todaySummary?.late_arrivals || [])
+                  : (todaySummary?.not_in_yet || []);
+                if (list.length === 0) {
+                  return <div className="py-8 text-center text-xs text-slate-400">No employees in this category today.</div>;
+                }
+                return list.map(person => (
+                  <div key={person.id} className="py-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar name={person.name} src={person.profile_pic} sizeClass="w-9 h-9 text-xs" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate">{person.name}</div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {person.designation_title || person.employee_code}{person.department_name ? ` · ${person.department_name}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right flex-shrink-0">
+                      {summaryModal === 'not_in' ? (
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
+                          Not Clocked In
+                        </span>
+                      ) : (
+                        <div className="flex flex-col items-end gap-0.5">
+                          <span className="text-[11px] font-mono text-slate-600">{formatClockTime12(person.check_in)}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            summaryModal === 'late'
+                              ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
+                              : 'bg-teal-50 text-teal-700 ring-1 ring-teal-200'
+                          }`}>
+                            {summaryModal === 'late'
+                              ? formatArrivalLabel(person.is_late, person.late_minutes, person.late_seconds)
+                              : 'On Time'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ));
+              })()}
+            </div>
+            <div className="pt-4 flex justify-end">
+              <button type="button" onClick={() => setSummaryModal(null)} className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs">
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {modalOpen && isAdminOnly && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl my-8">
@@ -3518,7 +3731,15 @@ function HelpDeskTab({ user, employee, showToast }) {
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const isITStaff = (employee?.department_name || '').toLowerCase() === 'it';
+  const deptLower = (employee?.department_name || '').trim().toLowerCase();
+  const desigLower = (employee?.designation_title || '').trim().toLowerCase();
+  const isITStaff = (
+    deptLower === 'it' ||
+    deptLower === 'it & systems' ||
+    deptLower === 'it and systems' ||
+    deptLower.startsWith('it ') ||
+    desigLower.startsWith('it ')
+  );
   const isCoreSupport = user && (['Admin', 'HR', 'Leadership'].includes(user.role) || isITStaff);
   const isSupportStaff = user && (isCoreSupport || user.role === 'Manager');
 
@@ -3629,7 +3850,7 @@ function HelpDeskTab({ user, employee, showToast }) {
     return 'bg-slate-100 text-slate-600';
   };
 
-  const showQueue = isCoreSupport || (isSupportStaff && allTickets.length > 0);
+  const showQueue = allTickets.length > 0;
   const countSource = showQueue ? allTickets : myTickets;
   const openCount = countSource.filter(t => t.status === 'open').length;
   const progCount = countSource.filter(t => t.status === 'in_progress').length;
@@ -4329,32 +4550,735 @@ function OrganizationTab({ showToast }) {
   );
 }
 
-function NotificationsTab({ onUpdate, showToast }) {
+function NotificationsTab({ onUpdate, onSetUnreadCount, showToast }) {
   const [notifications, setNotifications] = useState([]);
+  const [selectedId, setSelectedId] = useState(null);
+  const [filterMode, setFilterMode] = useState('all');
+
+  const syncUnreadCount = useCallback((list) => {
+    const unread = list.filter(n => !n.is_read).length;
+    if (onSetUnreadCount) onSetUnreadCount(unread);
+  }, [onSetUnreadCount]);
+
+  const openNotification = useCallback(async (notif) => {
+    if (!notif) return;
+    setSelectedId(notif.id);
+    if (!notif.is_read) {
+      setNotifications(prev => {
+        const next = prev.map(item => (item.id === notif.id ? { ...item, is_read: true } : item));
+        syncUnreadCount(next);
+        return next;
+      });
+      try {
+        await api(`/notifications/${notif.id}`);
+        if (onUpdate) onUpdate();
+      } catch {}
+    }
+  }, [onUpdate, syncUnreadCount]);
+
+  const deleteNotification = async (notifId, e) => {
+    if (e) e.stopPropagation();
+    try {
+      await api(`/notifications/${notifId}`, 'DELETE');
+      setNotifications(prev => {
+        const next = prev.filter(item => item.id !== notifId);
+        syncUnreadCount(next);
+        if (selectedId === notifId) {
+          setSelectedId(next.length > 0 ? next[0].id : null);
+        }
+        return next;
+      });
+      if (onUpdate) onUpdate();
+      showToast('Notification deleted', 'info');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const clearAllNotifications = async () => {
+    try {
+      await api('/notifications/', 'DELETE');
+      setNotifications([]);
+      setSelectedId(null);
+      syncUnreadCount([]);
+      if (onUpdate) onUpdate();
+      showToast('All notifications cleared', 'info');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
   const loadNotifications = useCallback(async () => {
-    try { setNotifications(await api('/notifications/')); onUpdate(); } catch {}
-  }, [onUpdate]);
-  useEffect(() => { loadNotifications(); }, [loadNotifications]);
-  const markRead = async (id) => { try { await api(`/notifications/${id}/read`, 'PATCH'); loadNotifications(); } catch {} };
-  const markAllRead = async () => { try { await api('/notifications/read-all', 'PATCH'); showToast('All marked read'); loadNotifications(); } catch {} };
+    try {
+      const list = await api('/notifications/');
+      setNotifications(list);
+      syncUnreadCount(list);
+      if (list.length > 0) {
+        const firstPending = list.find(n => !n.is_read) || list[0];
+        setSelectedId(prev => (prev && list.some(n => n.id === prev) ? prev : firstPending.id));
+        if (firstPending && !firstPending.is_read && (!selectedId || selectedId === firstPending.id)) {
+          await openNotification(firstPending);
+        }
+      }
+    } catch {}
+  }, [syncUnreadCount, openNotification, selectedId]);
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const list = await api('/notifications/');
+        if (!mounted) return;
+        setNotifications(list);
+        syncUnreadCount(list);
+        if (list.length > 0) {
+          const initial = list.find(n => !n.is_read) || list[0];
+          await openNotification(initial);
+        }
+      } catch {}
+    })();
+    return () => { mounted = false; };
+  }, []);
+
+  const pendingCount = notifications.filter(n => !n.is_read).length;
+  const visibleList = filterMode === 'new' ? notifications.filter(n => !n.is_read) : notifications;
+  const selectedNotif = notifications.find(n => n.id === selectedId) || visibleList[0] || null;
 
   return (
     <div className="space-y-4">
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex justify-between items-center">
-        <h2 className="text-lg font-bold text-slate-900">Notifications</h2>
-        <button onClick={markAllRead} className="px-3.5 py-1.5 text-xs font-semibold text-indigo-600 border border-indigo-200 rounded-xl hover:bg-indigo-50">Mark All Read</button>
-      </div>
-      <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
-        {notifications.length === 0 ? <div className="p-10 text-center text-xs text-slate-400">No notifications.</div> : notifications.map(n => (
-          <div key={n.id} className={`p-4 flex justify-between items-start text-xs ${n.is_read ? '' : 'bg-indigo-50/40'}`}>
-            <div>
-              <div className="font-bold text-slate-900">{n.title}</div>
-              <div className="text-slate-600 mt-0.5">{n.message}</div>
-            </div>
-            {!n.is_read && <button onClick={() => markRead(n.id)} className="px-2.5 py-1 border border-slate-200 rounded-lg text-slate-600 hover:bg-white">Mark Read</button>}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-wrap justify-between items-center gap-3">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Inbox</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {pendingCount > 0 ? `${pendingCount} new message${pendingCount > 1 ? 's' : ''}` : `${notifications.length} message${notifications.length === 1 ? '' : 's'}`}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
+            <button onClick={() => setFilterMode('all')} className={`px-3 py-1.5 rounded-lg transition ${filterMode === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
+              All ({notifications.length})
+            </button>
+            <button onClick={() => setFilterMode('new')} className={`px-3 py-1.5 rounded-lg transition ${filterMode === 'new' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
+              New ({pendingCount})
+            </button>
           </div>
-        ))}
+          <button onClick={loadNotifications} className="px-3 py-1.5 text-xs font-semibold text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-50">Refresh</button>
+          {notifications.length > 0 && (
+            <button onClick={clearAllNotifications} className="px-3 py-1.5 text-xs font-semibold text-rose-600 border border-rose-200 rounded-xl hover:bg-rose-50">Clear All</button>
+          )}
+        </div>
       </div>
+
+      {notifications.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-12 text-center text-xs text-slate-400">No messages in your inbox.</div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden max-h-[540px] overflow-y-auto">
+            {visibleList.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">No new messages.</div>
+            ) : visibleList.map(n => {
+              const isSelected = selectedNotif && selectedNotif.id === n.id;
+              return (
+                <div
+                  key={n.id}
+                  onClick={() => openNotification(n)}
+                  className={`w-full text-left p-4 transition flex items-start gap-3 cursor-pointer ${isSelected ? 'bg-indigo-50/70 border-l-4 border-l-indigo-600' : !n.is_read ? 'bg-sky-50/40 hover:bg-slate-50' : 'hover:bg-slate-50'}`}
+                >
+                  <span className={`mt-1.5 w-2 h-2 rounded-full flex-shrink-0 ${n.is_read ? 'bg-transparent' : 'bg-indigo-600'}`}></span>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className={`text-xs truncate ${n.is_read ? 'font-medium text-slate-700' : 'font-bold text-slate-900'}`}>{n.title}</div>
+                      <button
+                        type="button"
+                        title="Delete notification"
+                        onClick={(e) => deleteNotification(n.id, e)}
+                        className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition flex-shrink-0"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">{n.message}</div>
+                    {n.created_at && (
+                      <div className="text-[10px] text-slate-400 mt-1.5">{new Date(n.created_at).toLocaleString()}</div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 p-6 min-h-[280px] flex flex-col justify-between">
+            {selectedNotif ? (
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">{selectedNotif.title}</h3>
+                    {selectedNotif.created_at && (
+                      <div className="text-xs text-slate-400 mt-1">{new Date(selectedNotif.created_at).toLocaleString()}</div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deleteNotification(selectedNotif.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-600 border border-rose-200 rounded-xl hover:bg-rose-50 transition"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                    <span>Delete</span>
+                  </button>
+                </div>
+                <div className="mt-5 text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
+                  {selectedNotif.message}
+                </div>
+              </div>
+            ) : (
+              <div className="text-center text-xs text-slate-400 my-auto">Select a message from the left list to view it.</div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// =========================================================
+// 9. PERFORMANCE & APPRAISALS
+// =========================================================
+function PerformanceTab({ user, employee, isApprover, showToast }) {
+  const [subTab, setSubTab] = useState('goals');
+  const [cycleFilter, setCycleFilter] = useState('');
+  const [summary, setSummary] = useState(null);
+  const [goals, setGoals] = useState([]);
+  const [teamGoals, setTeamGoals] = useState([]);
+  const [reviews, setReviews] = useState([]);
+  const [teamReviews, setTeamReviews] = useState([]);
+  const [feedbackList, setFeedbackList] = useState([]);
+  const [teammates, setTeammates] = useState([]);
+
+  const [goalForm, setGoalForm] = useState({
+    employee_id: '',
+    title: '',
+    description: '',
+    category: 'Goal',
+    cycle_label: 'Q4 2026',
+    weightage: 25,
+    due_date: '',
+  });
+  const [selfReviewForm, setSelfReviewForm] = useState({
+    cycle_label: 'Q4 2026',
+    self_rating: 4,
+    self_comments: '',
+  });
+  const [evalForm, setEvalForm] = useState({
+    review_id: '',
+    employee_id: '',
+    cycle_label: 'Q4 2026',
+    manager_rating: 4,
+    manager_feedback: '',
+  });
+  const [fbForm, setFbForm] = useState({
+    to_employee_id: '',
+    feedback_type: 'Appreciation',
+    rating: 5,
+    message: '',
+  });
+
+  const cycles = ['Q4 2026', 'Q1 2027', 'H2 2026', 'Annual 2026'];
+
+  const loadAll = useCallback(async () => {
+    const q = cycleFilter ? `?cycle_label=${encodeURIComponent(cycleFilter)}` : '';
+    const scopeQ = cycleFilter ? `&cycle_label=${encodeURIComponent(cycleFilter)}` : '';
+    try {
+      const [sumData, myG, myR, fbs, mates] = await Promise.all([
+        api(`/performance/summary${q}`),
+        api(`/performance/goals?scope=mine${scopeQ}`),
+        api(`/performance/reviews?scope=mine${scopeQ}`),
+        api('/performance/feedback'),
+        api('/performance/teammates'),
+      ]);
+      setSummary(sumData);
+      setGoals(myG);
+      setReviews(myR);
+      setFeedbackList(fbs);
+      setTeammates(mates);
+      if (isApprover) {
+        const [tG, tR] = await Promise.all([
+          api(`/performance/goals?scope=team${scopeQ}`),
+          api(`/performance/reviews?scope=team${scopeQ}`),
+        ]);
+        setTeamGoals(tG);
+        setTeamReviews(tR);
+      }
+    } catch {}
+  }, [cycleFilter, isApprover]);
+
+  useEffect(() => { loadAll(); }, [loadAll]);
+
+  const handleCreateGoal = async (e) => {
+    e.preventDefault();
+    if (!goalForm.title.trim()) return showToast('Enter a goal title', 'error');
+    try {
+      await api('/performance/goals', 'POST', {
+        employee_id: goalForm.employee_id ? parseInt(goalForm.employee_id, 10) : null,
+        title: goalForm.title.trim(),
+        description: goalForm.description.trim() || null,
+        category: goalForm.category,
+        cycle_label: goalForm.cycle_label,
+        weightage: parseInt(goalForm.weightage, 10) || 25,
+        due_date: goalForm.due_date || null,
+      });
+      setGoalForm({ employee_id: '', title: '', description: '', category: 'Goal', cycle_label: goalForm.cycle_label, weightage: 25, due_date: '' });
+      showToast('Performance goal saved');
+      loadAll();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleUpdateProgress = async (goalId, progress) => {
+    try {
+      await api(`/performance/goals/${goalId}`, 'PATCH', { progress });
+      showToast(`Goal progress updated to ${progress}%`);
+      loadAll();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleDeleteGoal = async (goalId) => {
+    try {
+      await api(`/performance/goals/${goalId}`, 'DELETE');
+      showToast('Goal deleted', 'info');
+      loadAll();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleSubmitSelfReview = async (e) => {
+    e.preventDefault();
+    if (!selfReviewForm.self_comments.trim()) return showToast('Enter your self-assessment comments', 'error');
+    try {
+      await api('/performance/reviews/self', 'POST', {
+        cycle_label: selfReviewForm.cycle_label,
+        self_rating: parseInt(selfReviewForm.self_rating, 10),
+        self_comments: selfReviewForm.self_comments.trim(),
+      });
+      setSelfReviewForm({ ...selfReviewForm, self_comments: '' });
+      showToast('Self-review submitted for evaluation');
+      loadAll();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleEvaluate = async (e) => {
+    e.preventDefault();
+    if (!evalForm.employee_id || !evalForm.manager_feedback.trim()) {
+      return showToast('Select an employee and enter evaluation feedback', 'error');
+    }
+    try {
+      await api('/performance/reviews/evaluate', 'POST', {
+        review_id: evalForm.review_id ? parseInt(evalForm.review_id, 10) : null,
+        employee_id: parseInt(evalForm.employee_id, 10),
+        cycle_label: evalForm.cycle_label,
+        manager_rating: parseInt(evalForm.manager_rating, 10),
+        manager_feedback: evalForm.manager_feedback.trim(),
+      });
+      setEvalForm({ review_id: '', employee_id: '', cycle_label: evalForm.cycle_label, manager_rating: 4, manager_feedback: '' });
+      showToast('Manager evaluation completed');
+      loadAll();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleSendFeedback = async (e) => {
+    e.preventDefault();
+    if (!fbForm.to_employee_id || !fbForm.message.trim()) {
+      return showToast('Select a teammate and enter feedback', 'error');
+    }
+    try {
+      await api('/performance/feedback', 'POST', {
+        to_employee_id: parseInt(fbForm.to_employee_id, 10),
+        feedback_type: fbForm.feedback_type,
+        rating: fbForm.rating ? parseInt(fbForm.rating, 10) : null,
+        message: fbForm.message.trim(),
+      });
+      setFbForm({ to_employee_id: '', feedback_type: 'Appreciation', rating: 5, message: '' });
+      showToast('Feedback sent');
+      loadAll();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const manageableTeammates = teammates.filter(t => t.can_manage && !t.is_self);
+  const otherTeammates = teammates.filter(t => !t.is_self);
+  const goalStatusBadge = (st) => {
+    if (st === 'completed') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    if (st === 'needs_attention') return 'bg-amber-50 text-amber-700 border-amber-200';
+    if (st === 'not_started') return 'bg-slate-100 text-slate-600 border-slate-200';
+    return 'bg-sky-50 text-sky-700 border-sky-200';
+  };
+  const goalStatusText = (st) => {
+    if (st === 'completed') return 'Completed';
+    if (st === 'needs_attention') return 'Needs Attention';
+    if (st === 'not_started') return 'Not Started';
+    return 'On Track';
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">Performance &amp; OKRs</h2>
+          <p className="text-xs text-slate-500 mt-0.5">Track goals, appraisal reviews, and continuous team feedback</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={cycleFilter}
+            onChange={(e) => setCycleFilter(e.target.value)}
+            className="px-3 py-1.5 text-xs font-semibold border border-slate-200 rounded-xl bg-slate-50 text-slate-700"
+          >
+            <option value="">All Cycles</option>
+            {cycles.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
+            <button onClick={() => setSubTab('goals')} className={`px-3 py-1.5 rounded-lg transition ${subTab === 'goals' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>Goals &amp; OKRs</button>
+            <button onClick={() => setSubTab('reviews')} className={`px-3 py-1.5 rounded-lg transition ${subTab === 'reviews' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>Reviews</button>
+            <button onClick={() => setSubTab('feedback')} className={`px-3 py-1.5 rounded-lg transition ${subTab === 'feedback' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>Feedback</button>
+            {isApprover && (
+              <button onClick={() => setSubTab('team')} className={`px-3 py-1.5 rounded-lg transition ${subTab === 'team' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>
+                Team Reviews{summary?.pending_team_reviews_count > 0 ? ` (${summary.pending_team_reviews_count})` : ''}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Goals Progress</div>
+          <div className="text-2xl font-extrabold text-slate-900 mt-1">{summary ? `${summary.avg_goal_progress}%` : '0%'}</div>
+          <div className="text-xs text-slate-500 mt-1">{summary ? `${summary.completed_goals} of ${summary.total_goals} completed` : '0 goals'}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Latest Appraisal</div>
+          <div className="text-lg font-extrabold text-indigo-700 mt-1 truncate">{summary?.latest_final_rating || 'Pending Review'}</div>
+          <div className="text-xs text-slate-500 mt-1">{summary?.latest_cycle || 'Current Cycle'}</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Feedback Received</div>
+          <div className="text-2xl font-extrabold text-emerald-700 mt-1">{summary?.feedback_received_count ?? 0}</div>
+          <div className="text-xs text-slate-500 mt-1">Appreciations &amp; coaching</div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{isApprover ? 'Pending Team Reviews' : 'Active Goals'}</div>
+          <div className="text-2xl font-extrabold text-slate-900 mt-1">{isApprover ? (summary?.pending_team_reviews_count ?? 0) : (summary?.total_goals ?? 0)}</div>
+          <div className="text-xs text-slate-500 mt-1">{isApprover ? 'Awaiting manager rating' : 'Personal & role OKRs'}</div>
+        </div>
+      </div>
+
+      {subTab === 'goals' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-3">Create / Assign Goal</h3>
+            <form onSubmit={handleCreateGoal} className="space-y-3 text-xs">
+              {isApprover && manageableTeammates.length > 0 && (
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Owner</label>
+                  <select value={goalForm.employee_id} onChange={(e) => setGoalForm({ ...goalForm, employee_id: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                    <option value="">Myself ({employee ? `${employee.firstname} ${employee.lastname}` : user?.name})</option>
+                    {manageableTeammates.map(t => <option key={t.id} value={t.id}>{t.full_name} ({t.employee_code})</option>)}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Goal Title *</label>
+                <input type="text" required value={goalForm.title} onChange={(e) => setGoalForm({ ...goalForm, title: e.target.value })} placeholder="e.g. Ship v2 Analytics Module" className="w-full px-3 py-2 border border-slate-200 rounded-xl"></input>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Category</label>
+                  <select value={goalForm.category} onChange={(e) => setGoalForm({ ...goalForm, category: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                    <option value="Goal">Goal</option>
+                    <option value="KPI">KPI</option>
+                    <option value="Project Delivery">Project Delivery</option>
+                    <option value="Skill Development">Skill Development</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Cycle</label>
+                  <select value={goalForm.cycle_label} onChange={(e) => setGoalForm({ ...goalForm, cycle_label: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                    {cycles.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Weightage (%)</label>
+                  <input type="number" min="1" max="100" value={goalForm.weightage} onChange={(e) => setGoalForm({ ...goalForm, weightage: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl"></input>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Due Date</label>
+                  <input type="date" value={goalForm.due_date} onChange={(e) => setGoalForm({ ...goalForm, due_date: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl"></input>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Key Results / Description</label>
+                <textarea rows="2" value={goalForm.description} onChange={(e) => setGoalForm({ ...goalForm, description: e.target.value })} placeholder="Measurable outcome or success criteria..." className="w-full px-3 py-2 border border-slate-200 rounded-xl"></textarea>
+              </div>
+              <button type="submit" className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl transition">Save Goal</button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">My Goals ({goals.length})</h3>
+            {goals.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">No goals found for this cycle. Create your first OKR on the left.</div>
+            ) : goals.map(g => (
+              <div key={g.id} className="p-4 rounded-xl border border-slate-200/80 space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-bold text-slate-900">{g.title}</span>
+                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${goalStatusBadge(g.status)}`}>{goalStatusText(g.status)}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">{g.category} · {g.cycle_label} · Weightage {g.weightage}%{g.due_date ? ` · Due ${g.due_date}` : ''}</div>
+                    {g.description && <div className="text-xs text-slate-600 mt-1">{g.description}</div>}
+                  </div>
+                  <button onClick={() => handleDeleteGoal(g.id)} className="text-[11px] font-semibold text-rose-600 hover:underline">Delete</button>
+                </div>
+                <div>
+                  <div className="flex justify-between text-[11px] font-semibold text-slate-600 mb-1">
+                    <span>Progress</span>
+                    <span>{g.progress}%</span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                    <div className="h-full bg-indigo-600 rounded-full transition-all" style={{ width: `${g.progress}%` }}></div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {[0, 25, 50, 75, 100].map(pct => (
+                      <button
+                        key={pct}
+                        type="button"
+                        onClick={() => handleUpdateProgress(g.id, pct)}
+                        className={`px-2 py-0.5 text-[10px] font-semibold rounded-lg border transition ${g.progress === pct ? 'bg-indigo-600 text-white border-indigo-600' : 'border-slate-200 text-slate-600 hover:bg-slate-50'}`}
+                      >
+                        {pct}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'reviews' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-3">Submit Self Review</h3>
+            <form onSubmit={handleSubmitSelfReview} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Review Cycle</label>
+                  <select value={selfReviewForm.cycle_label} onChange={(e) => setSelfReviewForm({ ...selfReviewForm, cycle_label: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                    {cycles.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Self Rating (1-5)</label>
+                  <select value={selfReviewForm.self_rating} onChange={(e) => setSelfReviewForm({ ...selfReviewForm, self_rating: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                    <option value="5">5 - Outstanding</option>
+                    <option value="4">4 - Exceeds Expectations</option>
+                    <option value="3">3 - Meets Expectations</option>
+                    <option value="2">2 - Needs Improvement</option>
+                    <option value="1">1 - Unsatisfactory</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Achievements &amp; Self Assessment *</label>
+                <textarea rows="4" required value={selfReviewForm.self_comments} onChange={(e) => setSelfReviewForm({ ...selfReviewForm, self_comments: e.target.value })} placeholder="Summarize your deliverables, impact, and growth areas..." className="w-full px-3 py-2 border border-slate-200 rounded-xl"></textarea>
+              </div>
+              <button type="submit" className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl transition">Submit Self Review</button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">My Appraisal Cycles ({reviews.length})</h3>
+            {reviews.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">No appraisal submissions yet. Submit your self-review for the current cycle.</div>
+            ) : reviews.map(r => (
+              <div key={r.id} className="p-4 rounded-xl border border-slate-200/80 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-slate-900">{r.cycle_label}</span>
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${r.status === 'completed' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
+                    {r.status === 'completed' ? (r.final_rating || 'Completed') : 'Awaiting Manager Review'}
+                  </span>
+                </div>
+                {r.self_rating && (
+                  <div className="bg-slate-50 rounded-xl p-3">
+                    <div className="font-semibold text-slate-700">Self Rating: {r.self_rating}/5</div>
+                    <div className="text-slate-600 mt-1">{r.self_comments}</div>
+                  </div>
+                )}
+                {r.manager_rating && (
+                  <div className="bg-indigo-50/60 border border-indigo-100 rounded-xl p-3">
+                    <div className="font-semibold text-indigo-900">Manager Evaluation ({r.reviewer_name || 'Reviewer'}): {r.final_rating}</div>
+                    <div className="text-slate-700 mt-1">{r.manager_feedback}</div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'feedback' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-3">Give Continuous Feedback</h3>
+            <form onSubmit={handleSendFeedback} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Teammate *</label>
+                <select required value={fbForm.to_employee_id} onChange={(e) => setFbForm({ ...fbForm, to_employee_id: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                  <option value="">Select employee...</option>
+                  {otherTeammates.map(t => <option key={t.id} value={t.id}>{t.full_name} ({t.employee_code}){t.department_name ? ` - ${t.department_name}` : ''}</option>)}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Feedback Type</label>
+                  <select value={fbForm.feedback_type} onChange={(e) => setFbForm({ ...fbForm, feedback_type: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                    <option value="Appreciation">Appreciation</option>
+                    <option value="Coaching">Coaching</option>
+                    <option value="Growth Suggestion">Growth Suggestion</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Rating</label>
+                  <select value={fbForm.rating} onChange={(e) => setFbForm({ ...fbForm, rating: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                    <option value="5">5 / 5</option>
+                    <option value="4">4 / 5</option>
+                    <option value="3">3 / 5</option>
+                    <option value="2">2 / 5</option>
+                    <option value="1">1 / 5</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Message *</label>
+                <textarea rows="3" required value={fbForm.message} onChange={(e) => setFbForm({ ...fbForm, message: e.target.value })} placeholder="Share recognition or constructive coaching..." className="w-full px-3 py-2 border border-slate-200 rounded-xl"></textarea>
+              </div>
+              <button type="submit" className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl transition">Send Feedback</button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">Feedback Feed ({feedbackList.length})</h3>
+            {feedbackList.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">No feedback shared yet.</div>
+            ) : feedbackList.map(f => (
+              <div key={f.id} className="p-4 rounded-xl border border-slate-200/80 text-xs space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-slate-900">{f.from_user_name} -&gt; {f.to_employee_name}</div>
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold text-[10px]">
+                    {f.feedback_type}{f.rating ? ` · ${f.rating}/5` : ''}
+                  </span>
+                </div>
+                <div className="text-slate-600">{f.message}</div>
+                <div className="text-[10px] text-slate-400">{new Date(f.created_at).toLocaleString()}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'team' && isApprover && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200/80 p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-3">Evaluate Team Member</h3>
+            <form onSubmit={handleEvaluate} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Team Member *</label>
+                <select required value={evalForm.employee_id} onChange={(e) => setEvalForm({ ...evalForm, employee_id: e.target.value, review_id: '' })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                  <option value="">Select direct report / employee...</option>
+                  {manageableTeammates.map(t => <option key={t.id} value={t.id}>{t.full_name} ({t.employee_code})</option>)}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Cycle</label>
+                  <select value={evalForm.cycle_label} onChange={(e) => setEvalForm({ ...evalForm, cycle_label: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                    {cycles.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Final Rating (1-5)</label>
+                  <select value={evalForm.manager_rating} onChange={(e) => setEvalForm({ ...evalForm, manager_rating: e.target.value })} className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white">
+                    <option value="5">5 - Outstanding</option>
+                    <option value="4">4 - Exceeds Expectations</option>
+                    <option value="3">3 - Meets Expectations</option>
+                    <option value="2">2 - Needs Improvement</option>
+                    <option value="1">1 - Unsatisfactory</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Manager Feedback *</label>
+                <textarea rows="4" required value={evalForm.manager_feedback} onChange={(e) => setEvalForm({ ...evalForm, manager_feedback: e.target.value })} placeholder="Provide evaluation comments and next steps..." className="w-full px-3 py-2 border border-slate-200 rounded-xl"></textarea>
+              </div>
+              <button type="submit" className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl transition">Complete Evaluation</button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-7 space-y-4">
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">Team Appraisals ({teamReviews.length})</h3>
+              {teamReviews.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-400">No team appraisal submissions yet.</div>
+              ) : teamReviews.map(r => (
+                <div key={r.id} className="p-3.5 rounded-xl border border-slate-200/80 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-bold text-slate-900">{r.employee_name} ({r.employee_code}) · {r.cycle_label}</div>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${r.status === 'completed' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                      {r.status === 'completed' ? r.final_rating : 'Pending Review'}
+                    </span>
+                  </div>
+                  {r.self_comments && <div className="text-slate-600">Self ({r.self_rating}/5): {r.self_comments}</div>}
+                  {r.status !== 'completed' && (
+                    <button
+                      type="button"
+                      onClick={() => setEvalForm({ review_id: String(r.id), employee_id: String(r.employee_id), cycle_label: r.cycle_label, manager_rating: r.self_rating || 4, manager_feedback: '' })}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-indigo-600 border border-indigo-200 rounded-lg hover:bg-indigo-50"
+                    >
+                      Rate Now
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200/80 p-5 space-y-2">
+              <h3 className="text-sm font-bold text-slate-900">Team Goals ({teamGoals.length})</h3>
+              {teamGoals.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-400">No team goals found.</div>
+              ) : teamGoals.map(g => (
+                <div key={g.id} className="p-3 rounded-xl border border-slate-100 flex items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="font-semibold text-slate-900">{g.employee_name} — {g.title}</div>
+                    <div className="text-[11px] text-slate-500">{g.cycle_label} · {g.category}</div>
+                  </div>
+                  <div className="text-right font-bold text-indigo-700">{g.progress}%</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

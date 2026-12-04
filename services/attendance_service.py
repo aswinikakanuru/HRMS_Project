@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 
 from models.attendance import Attendance
 from models.department import Department
+from models.designation import Designation
 from models.employee import Employee
 from models.holiday import Holiday
 from models.leave_request import LeaveRequest
@@ -21,6 +22,8 @@ from schemas.attendance import (
     AttendanceCalendarDay,
     AttendanceCalendarResponse,
     AttendanceResponse,
+    TeamTodayPerson,
+    TeamTodaySummaryResponse,
     OvertimeApplyRequest,
     OvertimeResponse,
     OvertimeReviewRequest,
@@ -692,6 +695,130 @@ def get_team_attendance(
         .order_by(Attendance.attendance_date.desc(), Attendance.id.desc())
     ).all()
     return [_format_attendance(session, r) for r in records[:100]]
+
+
+def get_team_today_summary(
+    session: Session,
+    current_user: User,
+    current_emp: Optional[Employee],
+) -> TeamTodaySummaryResponse:
+    """Return Employees On Time today, Late Arrivals today, and Not in yet today scoped to the viewer's team."""
+    today_ist = get_now_ist().date()
+    visible_ids = get_visible_employee_ids(session, current_user, current_emp)
+
+    emp_query = select(Employee).where(Employee.employee_status == "active").order_by(Employee.firstname, Employee.lastname)
+    if visible_ids is not None:
+        if not visible_ids:
+            return TeamTodaySummaryResponse(
+                today_date=today_ist,
+                on_time_count=0,
+                late_arrivals_count=0,
+                not_in_yet_count=0,
+                employees_on_time=[],
+                late_arrivals=[],
+                not_in_yet=[],
+            )
+        emp_query = emp_query.where(Employee.id.in_(visible_ids))
+
+    emps = session.exec(emp_query).all()
+    emp_ids = [e.id for e in emps]
+    if not emp_ids:
+        return TeamTodaySummaryResponse(
+            today_date=today_ist,
+            on_time_count=0,
+            late_arrivals_count=0,
+            not_in_yet_count=0,
+            employees_on_time=[],
+            late_arrivals=[],
+            not_in_yet=[],
+        )
+
+    dept_map = {d.id: d.name for d in session.exec(select(Department)).all()}
+    desig_map = {d.id: d.title for d in session.exec(select(Designation)).all()}
+    shift_map = {s.id: s for s in session.exec(select(Shift)).all()}
+    gs_shift = session.exec(select(Shift).where(Shift.code == "GS")).first()
+
+    att_today_map = {
+        r.employee_id: r
+        for r in session.exec(
+            select(Attendance).where(
+                Attendance.employee_id.in_(emp_ids),
+                Attendance.attendance_date == today_ist,
+            )
+        ).all()
+    }
+    on_leave_ids = {
+        lr.employee_id
+        for lr in session.exec(
+            select(LeaveRequest).where(
+                LeaveRequest.employee_id.in_(emp_ids),
+                LeaveRequest.status == "approved",
+                LeaveRequest.start_date <= today_ist,
+                LeaveRequest.end_date >= today_ist,
+            )
+        ).all()
+    }
+
+    on_time: list[TeamTodayPerson] = []
+    late_arrivals: list[TeamTodayPerson] = []
+    not_in_yet: list[TeamTodayPerson] = []
+
+    for emp in emps:
+        att = att_today_map.get(emp.id)
+        full_name = f"{emp.firstname} {emp.lastname}".strip()
+        dept_name = dept_map.get(emp.department_id) if emp.department_id else None
+        desig_title = desig_map.get(emp.designation_id) if emp.designation_id else None
+
+        if att and att.check_in is not None:
+            shift = shift_map.get(att.shift_id) if att.shift_id else (shift_map.get(emp.shift_id) if emp.shift_id else gs_shift)
+            is_late = bool(att.is_late)
+            late_minutes = att.late_minutes or 0
+            late_seconds = getattr(att, "late_seconds", 0) or (late_minutes * 60 if is_late else 0)
+            if shift and not att.is_regularised:
+                eval_res = evaluate_shift_rules(shift, att.check_in, att.check_out)
+                is_late = eval_res["is_late"]
+                late_minutes = eval_res["late_minutes"]
+                late_seconds = eval_res["late_seconds"]
+
+            person = TeamTodayPerson(
+                id=emp.id,
+                employee_code=emp.employee_code,
+                name=full_name,
+                email=emp.email,
+                department_name=dept_name,
+                designation_title=desig_title,
+                profile_pic=emp.profile_pic,
+                check_in=att.check_in,
+                is_late=is_late,
+                late_minutes=late_minutes,
+                late_seconds=late_seconds,
+            )
+            if is_late and (late_seconds > 0 or late_minutes > 0):
+                late_arrivals.append(person)
+            else:
+                on_time.append(person)
+        elif emp.id not in on_leave_ids:
+            not_in_yet.append(
+                TeamTodayPerson(
+                    id=emp.id,
+                    employee_code=emp.employee_code,
+                    name=full_name,
+                    email=emp.email,
+                    department_name=dept_name,
+                    designation_title=desig_title,
+                    profile_pic=emp.profile_pic,
+                )
+            )
+
+    return TeamTodaySummaryResponse(
+        today_date=today_ist,
+        on_time_count=len(on_time),
+        late_arrivals_count=len(late_arrivals),
+        not_in_yet_count=len(not_in_yet),
+        employees_on_time=on_time,
+        late_arrivals=late_arrivals,
+        not_in_yet=not_in_yet,
+    )
 
 
 def export_attendance_csv(session: Session) -> Response:

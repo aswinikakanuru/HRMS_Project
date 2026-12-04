@@ -34,6 +34,9 @@ from models import (
     LeaveRequest,
     Notification,
     OvertimeRequest,
+    PerformanceFeedback,
+    PerformanceGoal,
+    PerformanceReview,
     RegularisationRequest,
     Shift,
     User,
@@ -578,6 +581,13 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert any(t_res["ticket_code"] in n["title"] for n in notifs_it_mgr)
         _, notifs_hr = _req(base_url, "GET", "/notifications/", headers=h_hr)
         assert all(t_res["ticket_code"] not in n["title"] for n in notifs_hr)
+        # Unrelated Reporting Manager (mgr1), non-IT Admin (adm), & CEO must NOT receive notifications or see IT tickets
+        for other_hdrs in (h_mgr1, h_adm, h_ceo):
+            _, other_notifs = _req(base_url, "GET", "/notifications/", headers=other_hdrs)
+            assert all(t_res["ticket_code"] not in n["title"] for n in other_notifs)
+            _, other_q = _req(base_url, "GET", "/helpdesk/all", headers=other_hdrs)
+            assert all(t["id"] != t_res["id"] for t in other_q)
+            assert _req(base_url, "PATCH", f"/helpdesk/{t_res['id']}", body={"status": "resolved"}, headers=other_hdrs)[0] == 403
         assert _req(base_url, "GET", "/helpdesk/all", headers=h_emp1)[0] == 403
         st_it_q, it_q = _req(base_url, "GET", "/helpdesk/all", headers=h_mgr2)
         assert st_it_q == 200 and any(t["id"] == t_res["id"] for t in it_q)
@@ -644,7 +654,19 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert sum_att["today_attendance"]["is_late"] == ci_res["attendance"]["is_late"]
         assert sum_att["today_attendance"]["late_seconds"] == ci_res["attendance"]["late_seconds"]
         assert sum_att["shift"]["start_time"] == "09:30" and sum_att["shift"]["end_time"] == "18:30"
-        print("[PASS] Attendance clock-in late_seconds persistence & UTC->IST readback verified")
+
+        # Team Today Summary (Employees On Time today, Late Arrivals today, Not in yet today)
+        st_tts, tts_mgr1 = _req(base_url, "GET", "/attendance/team-today-summary", headers=h_mgr1)
+        assert st_tts == 200, tts_mgr1
+        scoped_clocked_emails = {p["email"] for p in tts_mgr1["employees_on_time"] + tts_mgr1["late_arrivals"]}
+        scoped_not_in_emails = {p["email"] for p in tts_mgr1["not_in_yet"]}
+        assert emp1["email"] in scoped_clocked_emails
+        assert mgr1["email"] in scoped_not_in_emails
+        assert emp2["email"] not in (scoped_clocked_emails | scoped_not_in_emails)
+        assert tts_mgr1["on_time_count"] == len(tts_mgr1["employees_on_time"])
+        assert tts_mgr1["late_arrivals_count"] == len(tts_mgr1["late_arrivals"])
+        assert tts_mgr1["not_in_yet_count"] == len(tts_mgr1["not_in_yet"])
+        print("[PASS] Attendance clock-in late_seconds & team today summary (On Time / Late Arrivals / Not in yet) verified")
 
         # Auto-daily Attendance Log & Calendar (Week Off, Holiday, Absent/Present) + 9:30-18:30
         today_ist_d = datetime.now(IST).date()
@@ -677,6 +699,14 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert st_logs == 200 and len(logs_res) == today_ist_d.day, f"Expected {today_ist_d.day} daily log rows up to today, got {len(logs_res)}"
         assert any(r["attendance_date"] == today_ist_d.isoformat() for r in logs_res)
         print("[PASS] Auto daily Attendance Log & Calendar (Week Off, Holiday, 9:30 AM - 6:30 PM) verified")
+
+        # Session Refresh: /auth/refresh issues a valid replacement token
+        st_ref, ref_res = _req(base_url, "POST", "/auth/refresh", headers=h_mgr2)
+        assert st_ref == 200 and ref_res.get("access_token"), ref_res
+        h_mgr2_refreshed = {"Authorization": f"Bearer {ref_res['access_token']}"}
+        st_me_ref, me_ref_res = _req(base_url, "GET", "/auth/getuser", headers=h_mgr2_refreshed)
+        assert st_me_ref == 200 and me_ref_res["id"] == mgr2["user_id"], me_ref_res
+        print("[PASS] Silent session refresh (/auth/refresh) verified")
 
         # Dashboard Engage: Post, Poll (with voting), Praise & Like
         st_post, post_res = _req(base_url, "POST", "/engage/posts", {"post_type": "post", "content": f"Welcome team {rand_tag}!"}, headers=h_emp1)
@@ -737,6 +767,87 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert _tree_contains(org_tree["roots"], ceo["email"])
         assert _tree_contains(org_tree["roots"], emp1["email"])
         print("[PASS] Work Mode (WFO/Hybrid/Remote) & Organization Directory/Tree verified")
+
+        # Performance (Goals, Self Review, Manager Evaluation, Feedback) + Inbox Auto-Read on Open
+        st_g1, g1_res = _req(base_url, "POST", "/performance/goals", {
+            "title": f"Deliver API Suite {rand_tag}",
+            "category": "Goal",
+            "cycle_label": "Q4 2026",
+            "weightage": 40,
+            "progress": 50,
+        }, headers=h_emp1)
+        assert st_g1 == 201 and g1_res["status"] == "on_track", g1_res
+
+        st_g_upd, g_upd_res = _req(base_url, "PATCH", f"/performance/goals/{g1_res['id']}", {"progress": 100}, headers=h_emp1)
+        assert st_g_upd == 200 and g_upd_res["status"] == "completed", g_upd_res
+
+        st_g2, g2_res = _req(base_url, "POST", "/performance/goals", {
+            "employee_id": emp1["emp_id"],
+            "title": f"Mentor Onboarding {rand_tag}",
+            "category": "KPI",
+            "cycle_label": "Q4 2026",
+            "weightage": 30,
+        }, headers=h_mgr1)
+        assert st_g2 == 201 and g2_res["employee_id"] == emp1["emp_id"], g2_res
+
+        st_sr, sr_res = _req(base_url, "POST", "/performance/reviews/self", {
+            "cycle_label": "Q4 2026",
+            "self_rating": 4,
+            "self_comments": f"Delivered sprint deliverables {rand_tag}",
+        }, headers=h_emp1)
+        assert st_sr == 200 and sr_res["status"] == "pending_review", sr_res
+
+        # Unrelated manager cannot evaluate emp1, direct manager mgr1 can
+        assert _req(base_url, "POST", "/performance/reviews/evaluate", {
+            "review_id": sr_res["id"],
+            "employee_id": emp1["emp_id"],
+            "cycle_label": "Q4 2026",
+            "manager_rating": 4,
+            "manager_feedback": "Unauthorized eval",
+        }, headers=h_mgr2)[0] == 403
+
+        st_ev, ev_res = _req(base_url, "POST", "/performance/reviews/evaluate", {
+            "review_id": sr_res["id"],
+            "employee_id": emp1["emp_id"],
+            "cycle_label": "Q4 2026",
+            "manager_rating": 4,
+            "manager_feedback": f"Consistent high quality delivery {rand_tag}",
+        }, headers=h_mgr1)
+        assert st_ev == 200 and ev_res["status"] == "completed" and ev_res["final_rating"] == "Exceeds Expectations (4/5)", ev_res
+
+        st_fb, fb_res = _req(base_url, "POST", "/performance/feedback", {
+            "to_employee_id": emp1["emp_id"],
+            "feedback_type": "Appreciation",
+            "rating": 5,
+            "message": f"Great ownership on release {rand_tag}",
+        }, headers=h_mgr1)
+        assert st_fb == 201 and fb_res["feedback_type"] == "Appreciation", fb_res
+
+        st_perf_sum, perf_sum = _req(base_url, "GET", "/performance/summary?cycle_label=Q4%202026", headers=h_emp1)
+        assert st_perf_sum == 200 and perf_sum["total_goals"] >= 2 and perf_sum["completed_goals"] >= 1, perf_sum
+        assert perf_sum["latest_manager_rating"] == 4 and perf_sum["feedback_received_count"] >= 1, perf_sum
+
+        # Inbox Auto-Read: opening a notification via GET /notifications/{id} marks it read and drops unread count
+        _, emp1_unread_before = _req(base_url, "GET", "/notifications/?unread_only=true", headers=h_emp1)
+        assert len(emp1_unread_before) >= 1
+        target_notif_id = emp1_unread_before[0]["id"]
+        assert emp1_unread_before[0]["is_read"] is False
+        st_open, open_res = _req(base_url, "GET", f"/notifications/{target_notif_id}", headers=h_emp1)
+        assert st_open == 200 and open_res["is_read"] is True, open_res
+        _, emp1_unread_after = _req(base_url, "GET", "/notifications/?unread_only=true", headers=h_emp1)
+        assert len(emp1_unread_after) == len(emp1_unread_before) - 1
+        assert all(n["id"] != target_notif_id for n in emp1_unread_after)
+        # Single notification delete & user-scoped clear all
+        assert _req(base_url, "DELETE", f"/notifications/{target_notif_id}", headers=h_emp1)[0] == 200
+        assert _req(base_url, "GET", f"/notifications/{target_notif_id}", headers=h_emp1)[0] == 404
+        _, mgr1_notifs_before_clear = _req(base_url, "GET", "/notifications/", headers=h_mgr1)
+        st_clr, clr_res = _req(base_url, "DELETE", "/notifications/", headers=h_emp1)
+        assert st_clr == 200 and clr_res["deleted"] >= 1, clr_res
+        _, emp1_after_clear = _req(base_url, "GET", "/notifications/", headers=h_emp1)
+        assert len(emp1_after_clear) == 0
+        _, mgr1_notifs_after_clear = _req(base_url, "GET", "/notifications/", headers=h_mgr1)
+        assert len(mgr1_notifs_after_clear) == len(mgr1_notifs_before_clear)
+        print("[PASS] Performance (Goals, Self & Manager Reviews, Feedback) & Inbox auto-read/delete verified")
 
         # Forgot Password & Reset Password for all users (Employee, Admin, Leadership)
         assert _req(base_url, "POST", "/auth/forgot-password", {"email": f"missing_{rand_tag}@example.com"})[0] == 404
@@ -898,6 +1009,11 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "All Projects" in html
         assert "project_name" in html
         assert "Reporting team members under your management" in html
+        assert "Employees On Time today" in html
+        assert "Late Arrivals today" in html
+        assert "Not in yet today" in html
+        assert "/attendance/team-today-summary" in html
+        assert "View Employees" in html
         assert "My profile" in html
         assert "Display mode" in html
         assert "Theme color" in html
@@ -915,6 +1031,30 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Regularisation" not in html
         assert "Regularize" not in html
         assert "regularisations" not in html
+        api_fn_section = html.split("async function api(")[1].split("function formatTime12(")[0]
+        assert "window.location.reload" not in api_fn_section
+        assert "sessionStorage.getItem('hrms_token')" in api_fn_section
+        assert "hrms-unauthorized" in api_fn_section
+        assert "sessionStorage.getItem('hrms_active_tab')" in html
+        assert "/auth/refresh" in html
+        assert html.index("id: 'notifications'") < html.index("id: 'performance'")
+        assert "Performance &amp; OKRs" in html
+        assert "/performance/goals" in html
+        assert "/performance/reviews/self" in html
+        assert "/performance/reviews/evaluate" in html
+        assert "/performance/feedback" in html
+        notif_tab_section = html.split("function NotificationsTab")[1].split("// 9. PERFORMANCE")[0]
+        assert "Mark Read" not in notif_tab_section
+        assert "Mark All Read" not in notif_tab_section
+        assert "'Read'" not in notif_tab_section
+        assert ">Read<" not in notif_tab_section
+        assert "'Viewing'" not in notif_tab_section
+        assert "Unread (" not in notif_tab_section
+        assert ">Unread<" not in notif_tab_section
+        assert "Delete notification" in notif_tab_section
+        assert "Clear All" in notif_tab_section
+        assert "/notifications/${notif.id}" in notif_tab_section
+        assert "/notifications/${notifId}" in notif_tab_section
         print("[PASS] HRMS Portal UI, Delete button, Present/Absent status & shift timing verified")
         print("\nALL C:\\HRMS VERIFICATION CHECKS PASSED!")
     finally:
@@ -939,10 +1079,13 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
                 if la.approver_user_id in user_id_set or (lr and lr.employee_id in emp_id_set):
                     s.delete(la)
             s.commit()
-            for model in (LeaveRequest, Attendance, WFHRequest, RegularisationRequest, OvertimeRequest, HelpDeskTicket, EmployeeDocument):
+            for model in (LeaveRequest, Attendance, WFHRequest, RegularisationRequest, OvertimeRequest, HelpDeskTicket, EmployeeDocument, PerformanceGoal, PerformanceReview):
                 for row in s.exec(select(model)).all():
                     if row.employee_id in emp_id_set:
                         s.delete(row)
+            for pf in s.exec(select(PerformanceFeedback)).all():
+                if pf.to_employee_id in emp_id_set or pf.from_user_id in user_id_set:
+                    s.delete(pf)
             for n in s.exec(select(Notification)).all():
                 if n.user_id in user_id_set or n.id not in pre_existing_notif_ids:
                     s.delete(n)

@@ -14,6 +14,7 @@ from schemas.auth import (
 )
 from services.auth_service import (
     change_user_password,
+    create_access_token,
     login_user,
     register_user,
     request_password_reset,
@@ -145,3 +146,16 @@ def reset_password(
         new_password=payload.new_password,
     )
     return {"message": "Password reset successfully. Please sign in with your new password."}
+
+
+# Refresh Access Token while portal tab session is active
+@router.post("/refresh", response_model=TokenResponse)
+def refresh_access_token(
+    current_user: User = Depends(get_current_user_allow_otp),
+):
+    access_token = create_access_token(data={"sub": str(current_user.id)})
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        must_change_password=bool(current_user.must_change_password),
+    )
