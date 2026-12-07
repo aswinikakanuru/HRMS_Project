@@ -79,10 +79,11 @@ def get_my_attendance_history(
 def get_my_attendance_logs(
     year: Optional[int] = Query(None),
     month: Optional[int] = Query(None),
+    days: Optional[int] = Query(None, ge=1, le=90),
     session: Session = Depends(get_session),
     employee: Employee = Depends(get_current_employee),
 ):
-    return get_my_attendance_logs_service(session, employee.id, year=year, month=month)
+    return get_my_attendance_logs_service(session, employee.id, year=year, month=month, days=days)
 
 
 @router.get("/calendar", response_model=AttendanceCalendarResponse)

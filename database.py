@@ -24,6 +24,12 @@ def migrate_postgres_schema():
             "project_name": "VARCHAR(150)",
             "work_mode": "VARCHAR(30) NOT NULL DEFAULT 'On-site'",
             "location": "VARCHAR(150)",
+            "father_name": "VARCHAR(150)",
+            "mother_name": "VARCHAR(150)",
+            "gender": "VARCHAR(40)",
+            "permanent_address": "TEXT",
+            "residential_address": "TEXT",
+            "emergency_contact_number": "VARCHAR(40)",
         },
         "attendance": {
             "shift_id": "INTEGER REFERENCES shifts(id)",

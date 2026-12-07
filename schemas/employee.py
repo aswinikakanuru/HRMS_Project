@@ -25,6 +25,12 @@ class EmployeeCreate(BaseModel):
     project_name: Optional[str] = None
     work_mode: Optional[str] = None
     location: Optional[str] = None
+    father_name: Optional[str] = None
+    mother_name: Optional[str] = None
+    gender: Optional[str] = None
+    permanent_address: Optional[str] = None
+    residential_address: Optional[str] = None
+    emergency_contact_number: Optional[str] = None
     joining_date: date
     department_id: Optional[int] = None
     designation_id: Optional[int] = None
@@ -33,7 +39,11 @@ class EmployeeCreate(BaseModel):
     shift_id: Optional[int] = None
     employee_status: str = "active"
 
-    @field_validator("personal_email", "phone", "graduation", "project_name", "work_mode", "location", "date_of_birth", mode="before")
+    @field_validator(
+        "personal_email", "phone", "graduation", "project_name", "work_mode", "location", "date_of_birth",
+        "father_name", "mother_name", "gender", "permanent_address", "residential_address", "emergency_contact_number",
+        mode="before"
+    )
     @classmethod
     def normalize_optional(cls, v):
         return _empty_to_none(v)
@@ -59,6 +69,12 @@ class EmployeeUpdate(BaseModel):
     project_name: Optional[str] = None
     work_mode: Optional[str] = None
     location: Optional[str] = None
+    father_name: Optional[str] = None
+    mother_name: Optional[str] = None
+    gender: Optional[str] = None
+    permanent_address: Optional[str] = None
+    residential_address: Optional[str] = None
+    emergency_contact_number: Optional[str] = None
     joining_date: Optional[date] = None
     role: Optional[str] = None
     leadership_title: Optional[str] = None
@@ -69,7 +85,11 @@ class EmployeeUpdate(BaseModel):
     shift_id: Optional[int] = None
     employee_status: Optional[str] = None
 
-    @field_validator("personal_email", "phone", "graduation", "project_name", "work_mode", "location", "date_of_birth", mode="before")
+    @field_validator(
+        "personal_email", "phone", "graduation", "project_name", "work_mode", "location", "date_of_birth",
+        "father_name", "mother_name", "gender", "permanent_address", "residential_address", "emergency_contact_number",
+        mode="before"
+    )
     @classmethod
     def normalize_optional(cls, v):
         return _empty_to_none(v)
@@ -84,8 +104,18 @@ class EmployeePersonalDetailsUpdate(BaseModel):
     graduation: Optional[str] = None
     work_mode: Optional[str] = None
     location: Optional[str] = None
+    father_name: Optional[str] = None
+    mother_name: Optional[str] = None
+    gender: Optional[str] = None
+    permanent_address: Optional[str] = None
+    residential_address: Optional[str] = None
+    emergency_contact_number: Optional[str] = None
 
-    @field_validator("personal_email", "phone", "graduation", "work_mode", "location", "date_of_birth", mode="before")
+    @field_validator(
+        "personal_email", "phone", "graduation", "work_mode", "location", "date_of_birth",
+        "father_name", "mother_name", "gender", "permanent_address", "residential_address", "emergency_contact_number",
+        mode="before"
+    )
     @classmethod
     def normalize_optional(cls, v):
         return _empty_to_none(v)
@@ -120,6 +150,12 @@ class EmployeeResponse(BaseModel):
     project_name: Optional[str] = None
     work_mode: str = "On-site"
     location: Optional[str] = None
+    father_name: Optional[str] = None
+    mother_name: Optional[str] = None
+    gender: Optional[str] = None
+    permanent_address: Optional[str] = None
+    residential_address: Optional[str] = None
+    emergency_contact_number: Optional[str] = None
     joining_date: date
     department_id: Optional[int] = None
     designation_id: Optional[int] = None

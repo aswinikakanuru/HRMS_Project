@@ -505,8 +505,24 @@ def get_my_attendance_logs(
     employee_id: int,
     year: Optional[int] = None,
     month: Optional[int] = None,
+    days: Optional[int] = None,
 ) -> list[AttendanceResponse]:
     today_ist = get_now_ist().date()
+    if days is not None and year is None and month is None:
+        range_end = today_ist
+        range_start = today_ist - timedelta(days=days - 1)
+        holiday_map = sync_employee_attendance_days(session, employee_id, start_date=range_start, end_date=range_end)
+        records = session.exec(
+            select(Attendance)
+            .where(
+                Attendance.employee_id == employee_id,
+                Attendance.attendance_date >= range_start,
+                Attendance.attendance_date <= range_end,
+            )
+            .order_by(Attendance.attendance_date.desc())
+        ).all()
+        return [_format_attendance(session, r, holiday_map=holiday_map) for r in records]
+
     target_year = year or today_ist.year
     target_month = month or today_ist.month
     if target_month < 1 or target_month > 12:

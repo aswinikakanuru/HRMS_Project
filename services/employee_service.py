@@ -91,6 +91,12 @@ def format_employee(session: Session, emp: Employee) -> EmployeeResponse:
         project_name=getattr(emp, "project_name", None),
         work_mode=normalize_work_mode(getattr(emp, "work_mode", None)),
         location=getattr(emp, "location", None),
+        father_name=getattr(emp, "father_name", None),
+        mother_name=getattr(emp, "mother_name", None),
+        gender=getattr(emp, "gender", None),
+        permanent_address=getattr(emp, "permanent_address", None),
+        residential_address=getattr(emp, "residential_address", None),
+        emergency_contact_number=getattr(emp, "emergency_contact_number", None),
         joining_date=emp.joining_date,
         department_id=emp.department_id,
         designation_id=emp.designation_id,
@@ -171,6 +177,12 @@ def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeRespo
         project_name=emp_data.project_name.strip() if emp_data.project_name else None,
         work_mode=normalize_work_mode(emp_data.work_mode),
         location=emp_data.location.strip() if emp_data.location else None,
+        father_name=emp_data.father_name.strip() if emp_data.father_name else None,
+        mother_name=emp_data.mother_name.strip() if emp_data.mother_name else None,
+        gender=emp_data.gender.strip() if emp_data.gender else None,
+        permanent_address=emp_data.permanent_address.strip() if emp_data.permanent_address else None,
+        residential_address=emp_data.residential_address.strip() if emp_data.residential_address else None,
+        emergency_contact_number=emp_data.emergency_contact_number.strip() if emp_data.emergency_contact_number else None,
         joining_date=emp_data.joining_date,
         department_id=None,
         designation_id=None,
@@ -386,8 +398,11 @@ def update_employee(
                 value = value.strip().lower()
             elif key == "work_mode":
                 value = normalize_work_mode(value)
-            elif key in ("phone", "graduation", "project_name", "location", "firstname", "lastname") and isinstance(value, str):
-                value = value.strip() or None if key in ("phone", "graduation", "project_name", "location") else value.strip()
+            elif key in (
+                "phone", "graduation", "project_name", "location", "firstname", "lastname",
+                "father_name", "mother_name", "gender", "permanent_address", "residential_address", "emergency_contact_number",
+            ) and isinstance(value, str):
+                value = value.strip() or None if key not in ("firstname", "lastname") else value.strip()
             setattr(emp, key, value)
         if emp.user_id and ({"firstname", "lastname", "email"} & fields_set):
             user = session.get(User, emp.user_id)
@@ -440,6 +455,17 @@ def update_my_personal_details(
         emp.work_mode = normalize_work_mode(data.work_mode)
     if "location" in fields_set:
         emp.location = data.location.strip() if data.location else None
+    for optional_str_col in (
+        "father_name",
+        "mother_name",
+        "gender",
+        "permanent_address",
+        "residential_address",
+        "emergency_contact_number",
+    ):
+        if optional_str_col in fields_set:
+            val = getattr(data, optional_str_col)
+            setattr(emp, optional_str_col, val.strip() if val else None)
 
     if emp.user_id and ({"firstname", "lastname"} & fields_set):
         user = session.get(User, emp.user_id)

@@ -213,6 +213,22 @@ def list_goals(
         if not team_ids:
             return []
         query = select(PerformanceGoal).where(PerformanceGoal.employee_id.in_(team_ids))
+    elif scope == "department":
+        if not current_emp.department_id:
+            dept_emp_ids = {current_emp.id}
+        else:
+            dept_emps = session.exec(
+                select(Employee).where(
+                    Employee.department_id == current_emp.department_id,
+                    Employee.employee_status == "active",
+                )
+            ).all()
+            dept_emp_ids = {e.id for e in dept_emps} or {current_emp.id}
+        query = select(PerformanceGoal).where(PerformanceGoal.employee_id.in_(dept_emp_ids))
+    elif scope == "company":
+        active_emps = session.exec(select(Employee).where(Employee.employee_status == "active")).all()
+        active_ids = {e.id for e in active_emps} or {current_emp.id}
+        query = select(PerformanceGoal).where(PerformanceGoal.employee_id.in_(active_ids))
     else:
         query = select(PerformanceGoal).where(PerformanceGoal.employee_id == current_emp.id)
 

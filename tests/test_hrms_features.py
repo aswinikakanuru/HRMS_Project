@@ -451,12 +451,24 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
                 "phone": "+91 9876543210",
                 "date_of_birth": "1999-05-15",
                 "graduation": "B.Tech",
+                "father_name": f"Father {rand_tag}",
+                "mother_name": f"Mother {rand_tag}",
+                "gender": "Female",
+                "permanent_address": f"12-34 Main Rd, Nellore {rand_tag}",
+                "residential_address": f"56-78 Madhapur, Hyderabad {rand_tag}",
+                "emergency_contact_number": "+91 9123456789",
             },
             headers=h_emp1,
         )
         assert st_pd == 200
         assert pd_res["personal_email"] == f"personal_{rand_tag}@gmail.com"
         assert pd_res["graduation"] == "B.Tech"
+        assert pd_res["father_name"] == f"Father {rand_tag}"
+        assert pd_res["mother_name"] == f"Mother {rand_tag}"
+        assert pd_res["gender"] == "Female"
+        assert pd_res["permanent_address"] == f"12-34 Main Rd, Nellore {rand_tag}"
+        assert pd_res["residential_address"] == f"56-78 Madhapur, Hyderabad {rand_tag}"
+        assert pd_res["emergency_contact_number"] == "+91 9123456789"
 
         _, sum_emp1 = _req(base_url, "GET", "/dashboard/my-summary", headers=h_emp1)
         assert sum_emp1["manager_name"] == "Eng Manager"
@@ -469,6 +481,12 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert sum_emp1["date_of_birth"] == "1999-05-15"
         assert sum_emp1["joining_date"] == date.today().isoformat()
         assert sum_emp1["graduation"] == "B.Tech"
+        assert sum_emp1["father_name"] == f"Father {rand_tag}"
+        assert sum_emp1["mother_name"] == f"Mother {rand_tag}"
+        assert sum_emp1["gender"] == "Female"
+        assert sum_emp1["permanent_address"] == f"12-34 Main Rd, Nellore {rand_tag}"
+        assert sum_emp1["residential_address"] == f"56-78 Madhapur, Hyderabad {rand_tag}"
+        assert sum_emp1["emergency_contact_number"] == "+91 9123456789"
 
         # Verify Birthdays & Work Anniversaries celebrations endpoint (only within 15 days)
         today_ist = datetime.now(IST).date()
@@ -737,9 +755,15 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         st_feed, feed_res = _req(base_url, "GET", "/engage/feed", headers=h_emp1)
         assert st_feed == 200 and any(p["id"] == poll_res["id"] for p in feed_res)
 
+        st_art, art_res = _req(base_url, "POST", "/engage/posts", {"post_type": "article", "content": f"Engineering Handbook {rand_tag}"}, headers=h_emp1)
+        assert st_art == 201 and art_res["post_type"] == "article", art_res
+        temp_engage_ids.append(art_res["id"])
+
         assert _req(base_url, "DELETE", f"/engage/posts/{post_res['id']}", headers=h_emp1)[0] == 200
         temp_engage_ids.remove(post_res["id"])
-        print("[PASS] Dashboard Post, Poll (Vote) & Praise verified")
+        st_30d, logs_30d = _req(base_url, "GET", "/attendance/logs?days=30", headers=h_mgr2)
+        assert st_30d == 200 and len(logs_30d) >= 1
+        print("[PASS] Engage (Post, Poll, Praise, Article) & 30-day Attendance Logs verified")
 
         # Work Mode (WFO / Hybrid / Remote) & Location in Personal Details + Organization Directory & Tree
         assert _req(base_url, "PATCH", "/employees/me/personal-details", {"work_mode": "InvalidMode"}, headers=h_emp1)[0] == 400
@@ -826,6 +850,11 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         st_perf_sum, perf_sum = _req(base_url, "GET", "/performance/summary?cycle_label=Q4%202026", headers=h_emp1)
         assert st_perf_sum == 200 and perf_sum["total_goals"] >= 2 and perf_sum["completed_goals"] >= 1, perf_sum
         assert perf_sum["latest_manager_rating"] == 4 and perf_sum["feedback_received_count"] >= 1, perf_sum
+
+        st_dep_g, dep_g = _req(base_url, "GET", "/performance/goals?scope=department", headers=h_emp1)
+        assert st_dep_g == 200 and any(g["id"] == g1_res["id"] for g in dep_g), dep_g
+        st_comp_g, comp_g = _req(base_url, "GET", "/performance/goals?scope=company", headers=h_emp1)
+        assert st_comp_g == 200 and any(g["id"] == g1_res["id"] for g in comp_g), comp_g
 
         # Inbox Auto-Read: opening a notification via GET /notifications/{id} marks it read and drops unread count
         _, emp1_unread_before = _req(base_url, "GET", "/notifications/?unread_only=true", headers=h_emp1)
@@ -925,9 +954,21 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Phone Number" in html
         assert "Date of Birth" in html
         assert "Date of Joining" in html
+        assert "Father Name" in html
+        assert "Mother Name" in html
+        assert "Gender" in html
+        assert "Permanent Address" in html
+        assert "Residential Address" in html
+        assert "Emergency Contact Number" in html
         assert "Birthdays" in html
         assert "Work Anniversaries" in html
-        assert html.index("Birthdays & Work Anniversaries") < html.index("Post, Poll & Praise (below Birthdays & Work Anniversaries)")
+        home_tab_section = html.split("function DashboardTab")[1].split("// 3. ATTENDANCE TAB")[0]
+        assert "/engage/posts" not in home_tab_section
+        assert "/engage/feed" not in home_tab_section
+        assert "Create Poll" not in home_tab_section
+        assert "Send Praise" not in home_tab_section
+        assert "Publish Post" not in home_tab_section
+        att_tab_section = html.split("function AttendanceTab")[1].split("// 4. LEAVES TAB")[0]
         assert "18:30" in html
         assert "Timings" in html
         assert "Attendance Log" in html
@@ -935,15 +976,37 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Week Off" in html
         assert "Arrival" in html
         assert "formatArrivalLabel" in html
-        assert "Punctuality" not in html.split("function AttendanceTab")[1].split("// 4. LEAVES TAB")[0]
+        assert "Punctuality" not in att_tab_section
+        assert "Last 30 Days" in att_tab_section
+        assert "30 DAYS" in att_tab_section
+        assert "Attendance Visual" not in att_tab_section
+        assert "Clock In" in att_tab_section
+        assert "Clock Out" in att_tab_section
+        assert "Effective Hours" in att_tab_section
+        assert "Break Taken" not in att_tab_section
+        assert "Gross Hours" not in att_tab_section
+        assert ">Log<" not in att_tab_section
+        assert ">Status<" in att_tab_section
+        assert "attStatusPillClass(st)" in att_tab_section
+        assert "Full day Weekly-off" in att_tab_section
+        assert "W-OFF" in att_tab_section
+        assert "st === 'Week Off' ? null" in att_tab_section
+        assert "/attendance/logs?days=30" in att_tab_section
         assert "Clocked in at ${formatClockTime12(todayAtt.check_in)} ·" not in html
         assert "/attendance/logs" in html
         assert "/attendance/calendar" in html
-        assert "/engage/feed" in html
-        assert "/engage/posts" in html
-        assert "Create Poll" in html
-        assert "Send Praise" in html
-        assert "Publish Post" in html
+        engage_tab_section = html.split("function EngageTab")[1]
+        assert "id: 'engage'" in html
+        assert "ANNOUNCEMENTS" in engage_tab_section
+        assert "POLLS" in engage_tab_section
+        assert "PRAISE" in engage_tab_section
+        assert "ARTICLES" in engage_tab_section
+        assert "No Announcements yet" in engage_tab_section
+        assert "/engage/feed" in engage_tab_section
+        assert "/engage/posts" in engage_tab_section
+        assert "Create Poll" in engage_tab_section
+        assert "Send Praise" in engage_tab_section
+        assert "Publish Post" in engage_tab_section
         assert "/dashboard/celebrations" in html
         assert "Documents" in html
         assert "/employees/me/documents" in html
@@ -973,7 +1036,8 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Pending HR (Tier 2)" not in html
         assert "Pending Director / CEO" not in html
         assert "Approval Trail" not in html
-        assert "formatPunctualityLabel(att?.is_late, att?.late_minutes, att?.late_seconds)" in html
+        today_log_section = html.split("{/* Hero Banner & Today's Log */}")[1].split("{/* Role-scoped Pending Approvals */}")[0]
+        assert "formatPunctualityLabel" not in today_log_section
         assert "Showing your assigned team members" not in html
         assert "Good day," not in html
         assert "Welcome {summary?.employee_name || user?.name}!" in html
@@ -1038,8 +1102,13 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "sessionStorage.getItem('hrms_active_tab')" in html
         assert "/auth/refresh" in html
         assert html.index("id: 'notifications'") < html.index("id: 'performance'")
-        assert "Performance &amp; OKRs" in html
-        assert "/performance/goals" in html
+        assert "Welcome to HRMS Goals!" in html
+        assert "+ Add goal" in html
+        assert "GOALS" in html
+        assert "1:1 MEETINGS" in html
+        assert "SKILLS" in html
+        assert "/performance/goals?scope=department" in html
+        assert "/performance/goals?scope=company" in html
         assert "/performance/reviews/self" in html
         assert "/performance/reviews/evaluate" in html
         assert "/performance/feedback" in html
@@ -1049,8 +1118,12 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "'Read'" not in notif_tab_section
         assert ">Read<" not in notif_tab_section
         assert "'Viewing'" not in notif_tab_section
+        assert "All (" not in notif_tab_section
+        assert "New (" not in notif_tab_section
         assert "Unread (" not in notif_tab_section
         assert ">Unread<" not in notif_tab_section
+        assert "bg-rose-500 text-white" in notif_tab_section
+        assert "bg-rose-500 text-white" in html.split("title=\"Notifications\"")[1].split("</button>")[0]
         assert "Delete notification" in notif_tab_section
         assert "Clear All" in notif_tab_section
         assert "/notifications/${notif.id}" in notif_tab_section

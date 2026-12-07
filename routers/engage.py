@@ -18,7 +18,7 @@ from schemas.engage import (
 
 router = APIRouter(prefix="/engage", tags=["Dashboard Engage (Post, Poll, Praise)"])
 
-ALLOWED_POST_TYPES = {"post", "poll", "praise"}
+ALLOWED_POST_TYPES = {"post", "poll", "praise", "article"}
 
 
 def _format_engage_post(
@@ -120,7 +120,7 @@ def create_engage_post(
 ):
     ptype = (payload.post_type or "").strip().lower()
     if ptype not in ALLOWED_POST_TYPES:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="post_type must be post, poll, or praise")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="post_type must be post, poll, praise, or article")
 
     content = (payload.content or "").strip()
     if not content:
