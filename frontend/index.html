@@ -2825,8 +2825,6 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
   const [q, setQ] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [mgrFilter, setMgrFilter] = useState('');
-  const [projectFilter, setProjectFilter] = useState('');
-  const [groupBy, setGroupBy] = useState('department');
   const [todaySummary, setTodaySummary] = useState({
     on_time_count: 0,
     late_arrivals_count: 0,
@@ -2876,13 +2874,12 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
 
   const isGlobal = user && (['Admin', 'HR'].includes(user.role) || (user.role === 'Leadership' && (user.leadership_title || '').toLowerCase().includes('ceo')));
 
-  const loadDirectory = useCallback(async (search = q, dId = deptFilter, mId = mgrFilter, proj = projectFilter) => {
+  const loadDirectory = useCallback(async (search = q, dId = deptFilter, mId = mgrFilter) => {
     try {
       let url = `/employees/?scope=auto`;
       if (search) url += `&q=${encodeURIComponent(search)}`;
       if (dId) url += `&department_id=${dId}`;
       if (mId) url += `&manager_id=${mId}`;
-      if (proj) url += `&project=${encodeURIComponent(proj)}`;
       const [emps, depts, desigs, tSum] = await Promise.all([
         api(url),
         api('/departments/'),
@@ -2890,13 +2887,13 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
         api('/attendance/team-today-summary').catch(() => null),
       ]);
       setEmployees(emps);
-      if (!search && !dId && !mId && !proj) setAllEmployees(emps);
+      if (!search && !dId && !mId) setAllEmployees(emps);
       else if (isAdminOnly || isHROnly || allEmployees.length === 0) api('/employees/?scope=auto').then(setAllEmployees).catch(() => {});
       setDepartments(depts);
       setDesignations(desigs);
       if (tSum) setTodaySummary(tSum);
     } catch {}
-  }, [q, deptFilter, mgrFilter, projectFilter, isAdminOnly, isHROnly, allEmployees.length]);
+  }, [q, deptFilter, mgrFilter, isAdminOnly, isHROnly, allEmployees.length]);
 
   useEffect(() => { loadDirectory(); }, []);
 
@@ -2925,10 +2922,10 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
         password,
         joining_date: joiningDate,
       });
-      showToast(`Created ${fname} ${lname} (${email}) with one-time password. User must change password on first login; HR can assign role, designation, manager & individual HR.`);
+      showToast(`Created ${fname} ${lname} (${email}) and sent credentials notification to HR.`);
       setModalOpen(false);
       setCode(''); setFname(''); setLname(''); setEmail(''); setPersonalEmail(''); setPhone(''); setDob(''); setGraduation(''); setProjectName(''); setWorkMode('On-site'); setLocation(''); setPassword('');
-      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
+      loadDirectory(q, deptFilter, mgrFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -2966,7 +2963,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
       });
       showToast(`Updated details for ${editFname} ${editLname}`);
       setEditEmp(null);
-      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
+      loadDirectory(q, deptFilter, mgrFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -3014,7 +3011,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
       });
       showToast(`Assigned role, designation, manager & HR for ${assignEmp.firstname} ${assignEmp.lastname}`);
       setAssignEmp(null);
-      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
+      loadDirectory(q, deptFilter, mgrFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -3023,7 +3020,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
     try {
       await api(`/employees/${emp.id}`, 'DELETE');
       showToast(`Deleted ${emp.firstname} ${emp.lastname}`);
-      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
+      loadDirectory(q, deptFilter, mgrFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -3031,7 +3028,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
     try {
       await api(`/employees/${empId}/assign`, 'PATCH', { manager_id: managerId ? parseInt(managerId, 10) : null });
       showToast('Reporting manager updated');
-      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
+      loadDirectory(q, deptFilter, mgrFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -3039,7 +3036,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
     try {
       await api(`/employees/${empId}/assign`, 'PATCH', { hr_id: hrId ? parseInt(hrId, 10) : null });
       showToast('HR updated');
-      loadDirectory(q, deptFilter, mgrFilter, projectFilter);
+      loadDirectory(q, deptFilter, mgrFilter);
     } catch (err) { showToast(err.message, 'error'); }
   };
 
@@ -3049,13 +3046,10 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
   const visibleDepartments = isGlobal
     ? departments.map(d => [String(d.id), d.name])
     : Array.from(new Map(mgrSource.filter(e => e.department_id && e.department_name).map(e => [String(e.department_id), e.department_name])).entries());
-  const uniqueProjects = Array.from(new Set(mgrSource.map(e => (e.project_name || '').trim()).filter(Boolean))).sort();
 
   const groupedTeams = Object.entries(
     employees.reduce((acc, emp) => {
-      const key = groupBy === 'project'
-        ? ((emp.project_name || '').trim() || 'Unassigned Project')
-        : (emp.department_name || 'Unassigned Department');
+      const key = emp.department_name || 'Unassigned Department';
       if (!acc[key]) acc[key] = [];
       acc[key].push(emp);
       return acc;
@@ -3152,41 +3146,21 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
-            placeholder="Search name, dept, project..."
+            placeholder="Search name, dept, code..."
             value={q}
-            onChange={(e) => { setQ(e.target.value); loadDirectory(e.target.value, deptFilter, mgrFilter, projectFilter); }}
+            onChange={(e) => { setQ(e.target.value); loadDirectory(e.target.value, deptFilter, mgrFilter); }}
             className="px-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 w-56"
           />
-          <select value={deptFilter} onChange={(e) => { setDeptFilter(e.target.value); loadDirectory(q, e.target.value, mgrFilter, projectFilter); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
+          <select value={deptFilter} onChange={(e) => { setDeptFilter(e.target.value); loadDirectory(q, e.target.value, mgrFilter); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
             <option value="">All Departments</option>
             {visibleDepartments.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
-          <select value={projectFilter} onChange={(e) => { setProjectFilter(e.target.value); loadDirectory(q, deptFilter, mgrFilter, e.target.value); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
-            <option value="">All Projects</option>
-            {uniqueProjects.map(p => <option key={p} value={p}>{p}</option>)}
-          </select>
           {isGlobal && (
-            <select value={mgrFilter} onChange={(e) => { setMgrFilter(e.target.value); loadDirectory(q, deptFilter, e.target.value, projectFilter); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
+            <select value={mgrFilter} onChange={(e) => { setMgrFilter(e.target.value); loadDirectory(q, deptFilter, e.target.value); }} className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white">
               <option value="">All Managers</option>
               {uniqueManagers.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
             </select>
           )}
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
-            <button
-              type="button"
-              onClick={() => setGroupBy('department')}
-              className={`px-3 py-1.5 rounded-lg transition ${groupBy === 'department' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-            >
-              By Department
-            </button>
-            <button
-              type="button"
-              onClick={() => setGroupBy('project')}
-              className={`px-3 py-1.5 rounded-lg transition ${groupBy === 'project' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
-            >
-              By Project
-            </button>
-          </div>
           {isAdminOnly && (
             <button onClick={() => setModalOpen(true)} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-xl">
               + Add Employee
@@ -3223,7 +3197,7 @@ function EmployeesTab({ user, isAdminOnly, isHROnly, showToast }) {
                         </div>
                         <div className="text-xs text-indigo-600 font-medium mt-0.5">{emp.designation_title || 'Unassigned Designation'}</div>
                         <div className="text-[11px] text-slate-400 mt-0.5">
-                          {emp.department_name || 'Unassigned Dept'}{emp.project_name ? ` · ${emp.project_name}` : ''} · {emp.employee_code}
+                          {emp.department_name || 'Unassigned Dept'} · {emp.employee_code}
                         </div>
                         {emp.must_change_password && (
                           <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-700 ring-1 ring-amber-200">

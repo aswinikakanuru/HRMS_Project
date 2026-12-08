@@ -13,6 +13,9 @@ env/
 # Sensitive configurations
 .env
 
+# Private uploaded employee files (avatars, Aadhaar, PAN, documents)
+frontend/uploads/
+
 # Database files
 *.sqlite3
 *.db

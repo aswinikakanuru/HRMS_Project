@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse
 
 import models  # Ensures all SQLModel tables are registered in metadata
 from sqlmodel import Session
+from config import UPLOAD_DIR
 from database import check_db_connection, create_db_tables, engine
 from services.attendance_service import sync_all_active_employees_today
 
@@ -66,6 +67,9 @@ app.include_router(holiday_router)
 app.include_router(helpdesk_router)
 app.include_router(engage_router)
 app.include_router(performance_router)
+
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+app.mount("/static/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
 if os.path.exists("frontend"):
     app.mount("/static", StaticFiles(directory="frontend"), name="static")

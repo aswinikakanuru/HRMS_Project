@@ -4,10 +4,12 @@ from typing import Optional
 from fastapi import HTTPException, status
 from sqlmodel import Session, select
 
+from config import UPLOAD_DIR
 from models.department import Department
 from models.designation import Designation
 from models.document import EmployeeDocument
 from models.employee import Employee
+from models.notification import Notification
 from models.shift import Shift
 from models.user import User
 from schemas.employee import (
@@ -24,8 +26,8 @@ from schemas.employee import (
 )
 from services.approval_service import get_visible_employee_ids
 
-AVATAR_UPLOAD_DIR = os.path.join("frontend", "uploads", "avatars")
-DOCUMENT_UPLOAD_DIR = os.path.join("frontend", "uploads", "documents")
+AVATAR_UPLOAD_DIR = os.path.join(UPLOAD_DIR, "avatars")
+DOCUMENT_UPLOAD_DIR = os.path.join(UPLOAD_DIR, "documents")
 ALLOWED_IMAGE_TYPES = {
     "image/jpeg": "jpg",
     "image/jpg": "jpg",
@@ -118,7 +120,11 @@ def format_employee(session: Session, emp: Employee) -> EmployeeResponse:
     )
 
 
-def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeResponse:
+def create_employee(
+    session: Session,
+    emp_data: EmployeeCreate,
+    created_by_user: Optional[User] = None,
+) -> EmployeeResponse:
     from services.auth_service import hash_password
 
     if (
@@ -194,6 +200,32 @@ def create_employee(session: Session, emp_data: EmployeeCreate) -> EmployeeRespo
     session.add(new_emp)
     session.commit()
     session.refresh(new_emp)
+
+    # Notify active HR users with the new employee's login email & one-time password credentials
+    hr_users = session.exec(
+        select(User).where(User.role == "HR", User.is_active == True)
+    ).all()
+    if hr_users:
+        full_name = f"{new_emp.firstname} {new_emp.lastname}".strip()
+        admin_label = created_by_user.name if created_by_user else "Admin"
+        notif_title = f"New Employee Credentials: {full_name}"
+        notif_msg = (
+            f"Admin ({admin_label}) added a new employee ({clean_code}).\n"
+            f"Email: {clean_email}\n"
+            f"One-Time Password: {emp_data.password}\n"
+            f"Please assign role, department, designation, and reporting manager."
+        )
+        for hr_u in hr_users:
+            if hr_u.id != new_user.id:
+                session.add(
+                    Notification(
+                        user_id=hr_u.id,
+                        title=notif_title,
+                        message=notif_msg,
+                    )
+                )
+        session.commit()
+
     return format_employee(session, new_emp)
 
 

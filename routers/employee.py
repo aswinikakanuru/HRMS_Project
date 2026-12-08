@@ -44,10 +44,10 @@ router = APIRouter(prefix="/employees", tags=["Employees"])
 def create_employee(
     emp_data: EmployeeCreate,
     session: Session = Depends(get_session),
-    _: User = Depends(require_roles(["Admin"])),
+    current_user: User = Depends(require_roles(["Admin"])),
 ):
     """Only Admin can onboard new employees and create their login email & password."""
-    return create_employee_service(session, emp_data)
+    return create_employee_service(session, emp_data, created_by_user=current_user)
 
 
 @router.get("/me", response_model=EmployeeResponse)

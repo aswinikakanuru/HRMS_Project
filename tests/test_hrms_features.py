@@ -230,6 +230,19 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         if created.get("user_id"):
             temp_user_ids.append(created["user_id"])
 
+        # HR must receive notification with new employee's email & OTP credentials; non-HR must not
+        _, hr_onboard_notifs = _req(base_url, "GET", "/notifications/", headers=h_hr)
+        assert any(
+            new_email in n["message"] and otp_pass in n["message"] and not n["is_read"]
+            for n in hr_onboard_notifs
+        ), hr_onboard_notifs
+        for non_hr_hdr in (h_mgr1, h_emp1, h_ceo):
+            _, non_hr_notifs = _req(base_url, "GET", "/notifications/", headers=non_hr_hdr)
+            assert all(
+                new_email not in n["message"] and otp_pass not in n["message"]
+                for n in non_hr_notifs
+            )
+
         # New employee logs in with OTP -> blocked from app endpoints until password is changed
         st_otp_login, otp_login_data = _req(base_url, "POST", "/auth/login-json", {"email": new_email, "password": otp_pass})
         assert st_otp_login == 200 and otp_login_data["must_change_password"] is True
@@ -559,12 +572,13 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         it_titles = {g["title"] for g in it_desigs}
         assert {"IT Manager", "IT Lead", "Intern"}.issubset(it_titles)
 
-        # Admin holiday create & delete
+        # HR / Leadership holiday create & delete (Admin blocked per HR/Leadership policy)
         hol_date = (date(2029, 1, 1) + timedelta(days=random.randint(1, 200))).isoformat()
-        st_h, hol = _req(base_url, "POST", "/holidays/", body={"name": f"Test Holiday {rand_tag}", "holiday_date": hol_date, "description": "Optional"}, headers=h_adm)
+        assert _req(base_url, "POST", "/holidays/", body={"name": f"Test Holiday {rand_tag}", "holiday_date": hol_date, "description": "Optional"}, headers=h_adm)[0] == 403
+        st_h, hol = _req(base_url, "POST", "/holidays/", body={"name": f"Test Holiday {rand_tag}", "holiday_date": hol_date, "description": "Optional"}, headers=h_hr)
         assert st_h == 201, hol
         assert hol["name"] == f"Test Holiday {rand_tag}"
-        st_hd, _ = _req(base_url, "DELETE", f"/holidays/{hol['id']}", headers=h_adm)
+        st_hd, _ = _req(base_url, "DELETE", f"/holidays/{hol['id']}", headers=h_hr)
         assert st_hd == 204
 
         # Help Desk flow (Keka-style categories & issue routing):
@@ -1068,10 +1082,12 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "/employees/organization/directory" in html
         assert "/employees/organization/tree" in html
         assert "Assign Role & Designation" in html
-        assert "By Department" in html
-        assert "By Project" in html
-        assert "All Projects" in html
-        assert "project_name" in html
+        assert "By Department" not in html
+        assert "By Project" not in html
+        assert "All Projects" not in html
+        assert "Unassigned Project" not in html
+        assert "Search name, dept, code..." in html
+        assert "frontend/uploads/" in open("C:\\HRMS\\.gitignore", encoding="utf-8").read()
         assert "Reporting team members under your management" in html
         assert "Employees On Time today" in html
         assert "Late Arrivals today" in html
