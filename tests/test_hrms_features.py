@@ -572,12 +572,18 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         it_titles = {g["title"] for g in it_desigs}
         assert {"IT Manager", "IT Lead", "Intern"}.issubset(it_titles)
 
-        # HR / Leadership holiday create & delete (Admin blocked per HR/Leadership policy)
+        # HR-only holiday create & delete (Admin, Employee, Manager, Leadership get 403; Admin & Employees can view)
         hol_date = (date(2029, 1, 1) + timedelta(days=random.randint(1, 200))).isoformat()
-        assert _req(base_url, "POST", "/holidays/", body={"name": f"Test Holiday {rand_tag}", "holiday_date": hol_date, "description": "Optional"}, headers=h_adm)[0] == 403
+        for non_hr_hdr in (h_adm, h_emp1, h_mgr1, h_ceo):
+            assert _req(base_url, "POST", "/holidays/", body={"name": f"Test Holiday {rand_tag}", "holiday_date": hol_date, "description": "Optional"}, headers=non_hr_hdr)[0] == 403
         st_h, hol = _req(base_url, "POST", "/holidays/", body={"name": f"Test Holiday {rand_tag}", "holiday_date": hol_date, "description": "Optional"}, headers=h_hr)
         assert st_h == 201, hol
         assert hol["name"] == f"Test Holiday {rand_tag}"
+        for viewer_hdr in (h_adm, h_emp1):
+            st_hl, hl_list = _req(base_url, "GET", "/holidays/", headers=viewer_hdr)
+            assert st_hl == 200 and any(x["id"] == hol["id"] for x in hl_list)
+            assert _req(base_url, "DELETE", f"/holidays/{hol['id']}", headers=viewer_hdr)[0] == 403
+        assert _req(base_url, "DELETE", f"/holidays/{hol['id']}", headers=h_ceo)[0] == 403
         st_hd, _ = _req(base_url, "DELETE", f"/holidays/{hol['id']}", headers=h_hr)
         assert st_hd == 204
 
@@ -924,9 +930,68 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
             assert st_relog == 200 and relog_data["must_change_password"] is False
         print("[PASS] Forgot Password & Reset Password verified for all user roles")
 
-        # 4. Verify UI content matches user requirements
+        # 4. Verify modular React Router structure, production bundle, and UI requirements
         with urllib.request.urlopen(f"{base_url}/", timeout=5) as r:
-            html = r.read().decode("utf-8")
+            served_html = r.read().decode("utf-8")
+        assert "HRMS Portal" in served_html
+        import re as _re
+        js_match = _re.search(r'src=["\']?(/assets/app\.[^"\'\s>]+\.js)', served_html)
+        css_match = _re.search(r'href=["\']?(/assets/app\.[^"\'\s>]+\.css)', served_html)
+        assert js_match and css_match, served_html
+        with urllib.request.urlopen(f"{base_url}{js_match.group(1)}", timeout=5) as rjs:
+            assert rjs.status == 200 and "HRMS Portal" in rjs.read().decode("utf-8")
+        with urllib.request.urlopen(f"{base_url}{css_match.group(1)}", timeout=5) as rcss:
+            assert rcss.status == 200
+
+        assert not os.path.exists(r"C:\HRMS\frontend\app.js")
+        src_root = r"C:\HRMS\frontend\src"
+        required_src_files = [
+            "main.jsx",
+            "App.jsx",
+            "index.css",
+            os.path.join("api", "client.js"),
+            os.path.join("utils", "formatters.js"),
+            os.path.join("layouts", "PortalLayout.jsx"),
+            os.path.join("components", "Avatar.jsx"),
+            os.path.join("components", "RequestRoutingBadges.jsx"),
+            os.path.join("components", "WorkModeBadge.jsx"),
+            os.path.join("components", "OrgTreeNode.jsx"),
+            os.path.join("components", "ProfilePicModal.jsx"),
+            os.path.join("components", "ChangePasswordModal.jsx"),
+            os.path.join("pages", "LoginPage.jsx"),
+            os.path.join("pages", "ForceChangePasswordPage.jsx"),
+            os.path.join("pages", "DashboardPage.jsx"),
+            os.path.join("pages", "AttendancePage.jsx"),
+            os.path.join("pages", "LeavesPage.jsx"),
+            os.path.join("pages", "WFHPage.jsx"),
+            os.path.join("pages", "TeamPage.jsx"),
+            os.path.join("pages", "HelpDeskPage.jsx"),
+            os.path.join("pages", "HolidaysPage.jsx"),
+            os.path.join("pages", "OrganizationPage.jsx"),
+            os.path.join("pages", "EngagePage.jsx"),
+            os.path.join("pages", "InboxPage.jsx"),
+            os.path.join("pages", "PerformancePage.jsx"),
+        ]
+        src_map = {}
+        for rel_p in required_src_files:
+            full_p = os.path.join(src_root, rel_p)
+            assert os.path.isfile(full_p), f"Missing React source file: {full_p}"
+            src_map[rel_p.replace("\\", "/")] = open(full_p, encoding="utf-8").read()
+        html = "\n".join(src_map.values())
+
+        app_src = src_map["App.jsx"]
+        layout_src = src_map["layouts/PortalLayout.jsx"]
+        home_tab_section = src_map["pages/DashboardPage.jsx"]
+        att_tab_section = src_map["pages/AttendancePage.jsx"]
+        engage_tab_section = src_map["pages/EngagePage.jsx"]
+        org_tree_section = src_map["components/OrgTreeNode.jsx"]
+        notif_tab_section = src_map["pages/InboxPage.jsx"]
+        api_fn_section = src_map["api/client.js"]
+
+        assert "HashRouter" in app_src and "<Routes>" in app_src and "<Route" in app_src
+        assert "NavLink" in layout_src and "<Outlet" in layout_src
+        assert "useNavigate" in home_tab_section
+
         assert "HRMS Portal" in html
         assert "KekaHR" not in html
         assert "Me & Attendance" not in html
@@ -943,8 +1008,8 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "People operations, attendance & approvals in one place." not in html
         assert "Reporting Manager" in html
         assert "History" in html
-        assert html.index("History (Leaves & WFH)") < html.index("Reporting Manager (at bottom of Home)")
-        assert html.index("Reporting Manager (at bottom of Home)") < html.index("Birthdays & Work Anniversaries")
+        assert home_tab_section.index("History (Leaves & WFH)") < home_tab_section.index("Reporting Manager (at bottom of Home)")
+        assert home_tab_section.index("Reporting Manager (at bottom of Home)") < home_tab_section.index("Birthdays & Work Anniversaries")
         assert "manager_email" in html
         assert "/employees/directory" in html
         assert "/employees/me/profile-pic" in html
@@ -976,13 +1041,11 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Emergency Contact Number" in html
         assert "Birthdays" in html
         assert "Work Anniversaries" in html
-        home_tab_section = html.split("function DashboardTab")[1].split("// 3. ATTENDANCE TAB")[0]
         assert "/engage/posts" not in home_tab_section
         assert "/engage/feed" not in home_tab_section
         assert "Create Poll" not in home_tab_section
         assert "Send Praise" not in home_tab_section
         assert "Publish Post" not in home_tab_section
-        att_tab_section = html.split("function AttendanceTab")[1].split("// 4. LEAVES TAB")[0]
         assert "18:30" in html
         assert "Timings" in html
         assert "Attendance Log" in html
@@ -1009,8 +1072,7 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Clocked in at ${formatClockTime12(todayAtt.check_in)} ·" not in html
         assert "/attendance/logs" in html
         assert "/attendance/calendar" in html
-        engage_tab_section = html.split("function EngageTab")[1]
-        assert "id: 'engage'" in html
+        assert "path: '/engage'" in layout_src
         assert "ANNOUNCEMENTS" in engage_tab_section
         assert "POLLS" in engage_tab_section
         assert "PRAISE" in engage_tab_section
@@ -1050,7 +1112,7 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Pending HR (Tier 2)" not in html
         assert "Pending Director / CEO" not in html
         assert "Approval Trail" not in html
-        today_log_section = html.split("{/* Hero Banner & Today's Log */}")[1].split("{/* Role-scoped Pending Approvals */}")[0]
+        today_log_section = home_tab_section.split("{/* Hero Banner & Today's Log */}")[1].split("{/* Role-scoped Pending Approvals */}")[0]
         assert "formatPunctualityLabel" not in today_log_section
         assert "Showing your assigned team members" not in html
         assert "Good day," not in html
@@ -1069,14 +1131,13 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "On-site" in html
         assert "WFO (Office)" not in html
         assert "Organization" in html
-        assert html.index("id: 'holidays'") < html.index("id: 'organization'")
+        assert layout_src.index("path: '/holidays'") < layout_src.index("path: '/organization'")
         assert "Employee Directory" in html
         assert "Organization Tree" in html
         assert "Select All" not in html
         assert "All Departments" in html
         assert "All Work Modes" in html
         assert "inline-flex items-start justify-center gap-8 min-w-full" in html
-        org_tree_section = html.split("function OrgTreeNode")[1].split("// 9. ORGANIZATION TAB")[0]
         assert "WorkModeBadge" not in org_tree_section
         assert "node.location" not in org_tree_section
         assert "/employees/organization/directory" in html
@@ -1088,6 +1149,8 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Unassigned Project" not in html
         assert "Search name, dept, code..." in html
         assert "frontend/uploads/" in open("C:\\HRMS\\.gitignore", encoding="utf-8").read()
+        assert "canManageHolidays={isHROnly}" in app_src
+        assert "isAdminOrHR" not in html
         assert "Reporting team members under your management" in html
         assert "Employees On Time today" in html
         assert "Late Arrivals today" in html
@@ -1101,7 +1164,7 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Change password" in html
         assert "Logout" in html
         assert "Profile Menu" in html
-        aside_section = html.split("{/* Left Sidebar */}")[1].split("</aside>")[0]
+        aside_section = layout_src.split("{/* Left Sidebar */}")[1].split("</aside>")[0]
         assert "Upload or edit profile photo" not in aside_section
         assert "Change Password" not in aside_section
         assert "Sign Out" not in aside_section
@@ -1111,13 +1174,11 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Regularisation" not in html
         assert "Regularize" not in html
         assert "regularisations" not in html
-        api_fn_section = html.split("async function api(")[1].split("function formatTime12(")[0]
         assert "window.location.reload" not in api_fn_section
         assert "sessionStorage.getItem('hrms_token')" in api_fn_section
         assert "hrms-unauthorized" in api_fn_section
-        assert "sessionStorage.getItem('hrms_active_tab')" in html
-        assert "/auth/refresh" in html
-        assert html.index("id: 'notifications'") < html.index("id: 'performance'")
+        assert "/auth/refresh" in app_src
+        assert layout_src.index("path: '/notifications'") < layout_src.index("path: '/performance'")
         assert "Welcome to HRMS Goals!" in html
         assert "+ Add goal" in html
         assert "GOALS" in html
@@ -1128,7 +1189,6 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "/performance/reviews/self" in html
         assert "/performance/reviews/evaluate" in html
         assert "/performance/feedback" in html
-        notif_tab_section = html.split("function NotificationsTab")[1].split("// 9. PERFORMANCE")[0]
         assert "Mark Read" not in notif_tab_section
         assert "Mark All Read" not in notif_tab_section
         assert "'Read'" not in notif_tab_section
@@ -1139,12 +1199,12 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Unread (" not in notif_tab_section
         assert ">Unread<" not in notif_tab_section
         assert "bg-rose-500 text-white" in notif_tab_section
-        assert "bg-rose-500 text-white" in html.split("title=\"Notifications\"")[1].split("</button>")[0]
+        assert "bg-rose-500 text-white" in layout_src.split("title=\"Notifications\"")[1].split("</button>")[0]
         assert "Delete notification" in notif_tab_section
         assert "Clear All" in notif_tab_section
         assert "/notifications/${notif.id}" in notif_tab_section
         assert "/notifications/${notifId}" in notif_tab_section
-        print("[PASS] HRMS Portal UI, Delete button, Present/Absent status & shift timing verified")
+        print("[PASS] Modular React Router UI, Delete button, Present/Absent status & shift timing verified")
         print("\nALL C:\\HRMS VERIFICATION CHECKS PASSED!")
     finally:
         server.should_exit = True

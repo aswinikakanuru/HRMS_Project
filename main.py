@@ -71,6 +71,9 @@ app.include_router(performance_router)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 app.mount("/static/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
+if os.path.exists("frontend/dist/assets"):
+    app.mount("/assets", StaticFiles(directory="frontend/dist/assets"), name="assets")
+
 if os.path.exists("frontend"):
     app.mount("/static", StaticFiles(directory="frontend"), name="static")
 
@@ -79,6 +82,9 @@ if os.path.exists("frontend"):
 @app.get("/app", include_in_schema=False)
 @app.get("/app/", include_in_schema=False)
 def serve_frontend_app():
+    dist_index = os.path.join("frontend", "dist", "index.html")
+    if os.path.exists(dist_index):
+        return FileResponse(dist_index)
     return FileResponse("frontend/index.html")
 
 

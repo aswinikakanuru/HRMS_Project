@@ -15,6 +15,7 @@ env/
 
 # Private uploaded employee files (avatars, Aadhaar, PAN, documents)
 frontend/uploads/
+frontend/node_modules/
 
 # Database files
 *.sqlite3
