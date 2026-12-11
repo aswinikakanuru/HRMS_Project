@@ -42,7 +42,6 @@ export default function App() {
   const [unreadNotifsCount, setUnreadNotifsCount] = useState(0);
   const [displayMode, setDisplayMode] = useState(() => localStorage.getItem('hrms_display_mode') || 'light');
   const [themeColor, setThemeColor] = useState(() => localStorage.getItem('hrms_theme_color') || 'indigo');
-  const [homeSubTabRequest, setHomeSubTabRequest] = useState(null);
 
   useEffect(() => {
     document.body.classList.toggle('hrms-dark', displayMode === 'dark');
@@ -223,23 +222,25 @@ export default function App() {
               onEmployeeUpdated={handleEmployeeUpdate}
               onLogout={handleLogout}
               showToast={showToast}
-              setHomeSubTabRequest={setHomeSubTabRequest}
             />
           )}
         >
-          <Route index element={<Navigate to="/dashboard" replace />} />
+          <Route index element={<Navigate to="/home" replace />} />
           <Route
-            path="dashboard"
+            path="home/*"
             element={(
               <DashboardPage
                 user={user}
                 employee={employee}
                 showToast={showToast}
                 onEmployeeUpdated={handleEmployeeUpdate}
-                homeSubTabRequest={homeSubTabRequest}
+                onNotifsUpdated={fetchNotificationCount}
               />
             )}
           />
+          <Route path="dashboard" element={<Navigate to="/home/dashboard" replace />} />
+          <Route path="personal-details" element={<Navigate to="/home/personal-details" replace />} />
+          <Route path="documents" element={<Navigate to="/home/documents" replace />} />
           <Route path="attendance" element={<AttendancePage user={user} employee={employee} isApprover={isApprover} showToast={showToast} />} />
           <Route path="leaves" element={<LeavesPage user={user} employee={employee} isManager={isApprover} showToast={showToast} />} />
           <Route path="wfh" element={<WFHPage user={user} employee={employee} isManager={isApprover} showToast={showToast} />} />
@@ -250,7 +251,7 @@ export default function App() {
           <Route path="engage" element={<EngagePage user={user} employee={employee} showToast={showToast} />} />
           <Route path="notifications" element={<InboxPage onUpdate={fetchNotificationCount} onSetUnreadCount={setUnreadNotifsCount} showToast={showToast} />} />
           <Route path="performance" element={<PerformancePage user={user} employee={employee} isApprover={isApprover} showToast={showToast} />} />
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          <Route path="*" element={<Navigate to="/home" replace />} />
         </Route>
       </Routes>
     </HashRouter>

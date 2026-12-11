@@ -184,15 +184,33 @@ def reset_user_password(
 
 
 def login_user(session: Session, email: str, password: str):
-    clean_email = email.strip().lower()
+    clean_email = (email or "").strip().lower()
+    if not clean_email:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     statement = select(User).where(User.email == clean_email)
     user = session.exec(statement).first()
     if not user:
-        return None
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     if not verify_password(password, user.hashed_password):
-        return None
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     if not user.is_active:
-        return None
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is inactive",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     emp = session.exec(select(Employee).where(Employee.user_id == user.id)).first()
     if not emp:

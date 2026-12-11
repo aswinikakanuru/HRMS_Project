@@ -65,8 +65,9 @@ def login(
     session: Session = Depends(get_session)
 ):
     try:
-        
         token = login_user(session, form_data.username, form_data.password)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -89,6 +90,8 @@ def login_json(
 ):
     try:
         token = login_user(session, login_data.email, login_data.password)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

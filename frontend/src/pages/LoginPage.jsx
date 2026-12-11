@@ -5,6 +5,8 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState({ email: '', password: '', form: '' });
+
   const [forgotOpen, setForgotOpen] = useState(false);
   const [resetStep, setResetStep] = useState(1);
   const [resetEmail, setResetEmail] = useState('');
@@ -13,6 +15,7 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [resetLoading, setResetLoading] = useState(false);
+  const [resetErrors, setResetErrors] = useState({});
 
   const openForgotModal = () => {
     setResetEmail(email.trim());
@@ -21,21 +24,31 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
     setNewPassword('');
     setConfirmPassword('');
     setResetStep(1);
+    setResetErrors({});
     setForgotOpen(true);
   };
 
   const handleRequestReset = async (e) => {
     if (e) e.preventDefault();
-    if (!resetEmail.trim()) return showToast('Enter your account email', 'error');
+    const clean = resetEmail.trim();
+    if (!clean) {
+      setResetErrors({ resetEmail: 'Please fill the details' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      setResetErrors({ resetEmail: 'Invalid email' });
+      return;
+    }
+    setResetErrors({});
     setResetLoading(true);
     try {
-      const res = await api('/auth/forgot-password', 'POST', { email: resetEmail.trim() });
+      const res = await api('/auth/forgot-password', 'POST', { email: clean });
       setIssuedCodeInfo(res);
       setResetCode(res.reset_code || '');
       setResetStep(2);
       showToast('Password reset code generated', 'success');
     } catch (err) {
-      showToast(err.message, 'error');
+      setResetErrors({ resetEmail: err.message || 'Invalid email' });
     } finally {
       setResetLoading(false);
     }
@@ -43,9 +56,18 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
 
   const handleConfirmReset = async (e) => {
     if (e) e.preventDefault();
-    if (!resetEmail.trim() || !resetCode.trim()) return showToast('Enter your email and reset code', 'error');
-    if (newPassword.length < 6) return showToast('New password must be at least 6 characters', 'error');
-    if (newPassword !== confirmPassword) return showToast('Passwords do not match', 'error');
+    const errs = {};
+    if (!resetEmail.trim()) errs.resetEmail = 'Please fill the details';
+    if (!resetCode.trim()) errs.resetCode = 'Please fill the details';
+    if (!newPassword) errs.newPassword = 'Please fill the details';
+    else if (newPassword.length < 6) errs.newPassword = 'Minimum 6 characters required';
+    if (!confirmPassword) errs.confirmPassword = 'Please fill the details';
+    else if (newPassword && newPassword !== confirmPassword) errs.confirmPassword = 'Passwords do not match';
+    if (Object.keys(errs).length > 0) {
+      setResetErrors(errs);
+      return;
+    }
+    setResetErrors({});
     setResetLoading(true);
     try {
       await api('/auth/reset-password', 'POST', {
@@ -55,10 +77,11 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
       });
       setEmail(resetEmail.trim());
       setPassword('');
+      setFieldErrors({ email: '', password: '', form: '' });
       setForgotOpen(false);
       showToast('Password reset successfully. Please sign in.', 'success');
     } catch (err) {
-      showToast(err.message, 'error');
+      setResetErrors({ form: err.message });
     } finally {
       setResetLoading(false);
     }
@@ -66,10 +89,28 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
 
   const handleSubmit = async (e) => {
     if (e) e.preventDefault();
-    if (!email || !password) return showToast('Enter email and password', 'error');
+    const cleanEmail = email.trim();
+    const nextErrors = { email: '', password: '', form: '' };
+
+    if (!cleanEmail) {
+      nextErrors.email = 'Please fill the details';
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      nextErrors.email = 'Invalid email';
+    }
+
+    if (!password) {
+      nextErrors.password = 'Please fill the details';
+    }
+
+    if (nextErrors.email || nextErrors.password) {
+      setFieldErrors(nextErrors);
+      return;
+    }
+
+    setFieldErrors({ email: '', password: '', form: '' });
     setLoading(true);
     try {
-      const res = await api('/auth/login-json', 'POST', { email, password });
+      const res = await api('/auth/login-json', 'POST', { email: cleanEmail, password });
       sessionStorage.setItem('hrms_token', res.access_token);
       const authUser = await api('/auth/getuser');
       let authEmp = null;
@@ -78,7 +119,15 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
       }
       onLoginSuccess(res.access_token, authUser, authEmp);
     } catch (err) {
-      showToast(err.message, 'error');
+      const msg = err?.message || 'Invalid email or password';
+      const lower = msg.toLowerCase();
+      if (lower.includes('email') || lower.includes('mail')) {
+        setFieldErrors({ email: msg, password: '', form: '' });
+      } else if (lower.includes('password')) {
+        setFieldErrors({ email: '', password: msg, form: '' });
+      } else {
+        setFieldErrors({ email: '', password: '', form: msg });
+      }
     } finally {
       setLoading(false);
     }
@@ -92,11 +141,34 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
           <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">HRMS Portal</h2>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
+          {fieldErrors.form && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+              {fieldErrors.form}
+            </div>
+          )}
+
           <div>
             <label className="font-semibold text-slate-700 block mb-1.5">Email</label>
-            <input type="email" value={email} onChange={e => setEmail(e.target.value)} required placeholder="name@company.com" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <input
+              type="email"
+              value={email}
+              onChange={e => {
+                setEmail(e.target.value);
+                if (fieldErrors.email || fieldErrors.form) setFieldErrors(prev => ({ ...prev, email: '', form: '' }));
+              }}
+              placeholder="name@company.com"
+              className={`w-full px-3.5 py-2.5 rounded-xl border bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 ${
+                fieldErrors.email
+                  ? 'border-rose-500 bg-rose-50/40 focus:ring-rose-500'
+                  : 'border-slate-200 focus:ring-indigo-500'
+              }`}
+            />
+            {fieldErrors.email && (
+              <p className="mt-1.5 text-[11px] font-semibold text-rose-600">{fieldErrors.email}</p>
+            )}
           </div>
+
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="font-semibold text-slate-700">Password</label>
@@ -104,8 +176,25 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
                 Forgot password?
               </button>
             </div>
-            <input type="password" value={password} onChange={e => setPassword(e.target.value)} required placeholder="••••••••" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <input
+              type="password"
+              value={password}
+              onChange={e => {
+                setPassword(e.target.value);
+                if (fieldErrors.password || fieldErrors.form) setFieldErrors(prev => ({ ...prev, password: '', form: '' }));
+              }}
+              placeholder="••••••••"
+              className={`w-full px-3.5 py-2.5 rounded-xl border bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 ${
+                fieldErrors.password
+                  ? 'border-rose-500 bg-rose-50/40 focus:ring-rose-500'
+                  : 'border-slate-200 focus:ring-indigo-500'
+              }`}
+            />
+            {fieldErrors.password && (
+              <p className="mt-1.5 text-[11px] font-semibold text-rose-600">{fieldErrors.password}</p>
+            )}
           </div>
+
           <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-md shadow-indigo-600/20 transition disabled:opacity-50">
             {loading ? 'Signing in...' : 'Sign In'}
           </button>
@@ -121,11 +210,23 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
             </div>
 
             {resetStep === 1 ? (
-              <form onSubmit={handleRequestReset} className="space-y-4 text-xs">
+              <form onSubmit={handleRequestReset} noValidate className="space-y-4 text-xs">
                 <p className="text-slate-500 leading-relaxed">Enter your registered email address to generate a 6-digit password reset code.</p>
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1.5">Account Email</label>
-                  <input type="email" value={resetEmail} onChange={e => setResetEmail(e.target.value)} required placeholder="name@company.com" className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                  <input
+                    type="email"
+                    value={resetEmail}
+                    onChange={e => {
+                      setResetEmail(e.target.value);
+                      if (resetErrors.resetEmail) setResetErrors(prev => ({ ...prev, resetEmail: '' }));
+                    }}
+                    placeholder="name@company.com"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 ${
+                      resetErrors.resetEmail ? 'border-rose-500 focus:ring-rose-500' : 'border-slate-200 focus:ring-indigo-500'
+                    }`}
+                  />
+                  {resetErrors.resetEmail && <p className="mt-1 text-[11px] font-semibold text-rose-600">{resetErrors.resetEmail}</p>}
                 </div>
                 <div className="flex items-center gap-2 pt-1">
                   <button type="button" onClick={() => setForgotOpen(false)} className="flex-1 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 transition">
@@ -137,7 +238,12 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
                 </div>
               </form>
             ) : (
-              <form onSubmit={handleConfirmReset} className="space-y-3.5 text-xs">
+              <form onSubmit={handleConfirmReset} noValidate className="space-y-3.5 text-xs">
+                {resetErrors.form && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold">
+                    {resetErrors.form}
+                  </div>
+                )}
                 {issuedCodeInfo?.reset_code && (
                   <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800">
                     <div className="font-semibold">Reset Code (valid {issuedCodeInfo.expires_in_minutes || 15} mins)</div>
@@ -146,19 +252,66 @@ export default function LoginPage({ onLoginSuccess, showToast }) {
                 )}
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">Account Email</label>
-                  <input type="email" value={resetEmail} onChange={e => setResetEmail(e.target.value)} required className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                  <input
+                    type="email"
+                    value={resetEmail}
+                    onChange={e => {
+                      setResetEmail(e.target.value);
+                      if (resetErrors.resetEmail) setResetErrors(prev => ({ ...prev, resetEmail: '' }));
+                    }}
+                    className={`w-full px-3.5 py-2.5 rounded-xl border bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 ${
+                      resetErrors.resetEmail ? 'border-rose-500 focus:ring-rose-500' : 'border-slate-200 focus:ring-indigo-500'
+                    }`}
+                  />
+                  {resetErrors.resetEmail && <p className="mt-1 text-[11px] font-semibold text-rose-600">{resetErrors.resetEmail}</p>}
                 </div>
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">Reset Code</label>
-                  <input type="text" value={resetCode} onChange={e => setResetCode(e.target.value)} required placeholder="6-digit code" className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono tracking-wider" />
+                  <input
+                    type="text"
+                    value={resetCode}
+                    onChange={e => {
+                      setResetCode(e.target.value);
+                      if (resetErrors.resetCode) setResetErrors(prev => ({ ...prev, resetCode: '' }));
+                    }}
+                    placeholder="6-digit code"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 font-mono tracking-wider ${
+                      resetErrors.resetCode ? 'border-rose-500 focus:ring-rose-500' : 'border-slate-200 focus:ring-indigo-500'
+                    }`}
+                  />
+                  {resetErrors.resetCode && <p className="mt-1 text-[11px] font-semibold text-rose-600">{resetErrors.resetCode}</p>}
                 </div>
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">New Password</label>
-                  <input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} required minLength={6} placeholder="Min 6 characters" className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                  <input
+                    type="password"
+                    value={newPassword}
+                    onChange={e => {
+                      setNewPassword(e.target.value);
+                      if (resetErrors.newPassword) setResetErrors(prev => ({ ...prev, newPassword: '' }));
+                    }}
+                    placeholder="Min 6 characters"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 ${
+                      resetErrors.newPassword ? 'border-rose-500 focus:ring-rose-500' : 'border-slate-200 focus:ring-indigo-500'
+                    }`}
+                  />
+                  {resetErrors.newPassword && <p className="mt-1 text-[11px] font-semibold text-rose-600">{resetErrors.newPassword}</p>}
                 </div>
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">Confirm New Password</label>
-                  <input type="password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} required minLength={6} placeholder="Re-enter password" className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                  <input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={e => {
+                      setConfirmPassword(e.target.value);
+                      if (resetErrors.confirmPassword) setResetErrors(prev => ({ ...prev, confirmPassword: '' }));
+                    }}
+                    placeholder="Re-enter password"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 ${
+                      resetErrors.confirmPassword ? 'border-rose-500 focus:ring-rose-500' : 'border-slate-200 focus:ring-indigo-500'
+                    }`}
+                  />
+                  {resetErrors.confirmPassword && <p className="mt-1 text-[11px] font-semibold text-rose-600">{resetErrors.confirmPassword}</p>}
                 </div>
                 <div className="flex items-center justify-between pt-1">
                   <button type="button" onClick={handleRequestReset} disabled={resetLoading} className="text-indigo-600 hover:text-indigo-700 font-semibold">

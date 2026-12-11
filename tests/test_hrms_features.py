@@ -195,6 +195,10 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         h_mgr1 = _login(base_url, mgr1["email"], pw)
         h_mgr2 = _login(base_url, mgr2["email"], pw)
         h_emp1 = _login(base_url, emp1["email"], pw)
+        st_bad_mail, bad_mail_res = _req(base_url, "POST", "/auth/login-json", {"email": f"unknown_{rand_tag}@example.com", "password": pw})
+        assert st_bad_mail == 401 and bad_mail_res["detail"] == "Invalid email", bad_mail_res
+        st_bad_pw, bad_pw_res = _req(base_url, "POST", "/auth/login-json", {"email": emp1["email"], "password": "WrongPassword@999"})
+        assert st_bad_pw == 401 and bad_pw_res["detail"] == "Invalid password", bad_pw_res
         print("[PASS] All 5 role accounts logged in")
 
         # 1. Verify ONLY Admin can create & delete employees with email + one-time password,
@@ -296,51 +300,98 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         print("[PASS] Admin-only OTP onboarding + forced password change + HR-only role/designation/manager assignment verified")
 
         # 2. Verify approval routing:
-        d1 = (date(2027, 1, 1) + timedelta(days=random.randint(1, 300))).isoformat()
-        d2 = (date(2028, 1, 1) + timedelta(days=random.randint(1, 300))).isoformat()
+        #    - Leave: Manager & HR both notified on apply; 5-role approval routing; Employee notified on approve/reject
+        #    - Work From Home (WFH): Manager-only approval (HR cannot approve/track WFH)
+        d1 = (date(2027, 1, 1) + timedelta(days=random.randint(1, 200))).isoformat()
+        d2 = (date(2028, 1, 1) + timedelta(days=random.randint(1, 200))).isoformat()
+        d3 = (date(2028, 8, 1) + timedelta(days=random.randint(1, 100))).isoformat()
 
-        # Employee -> Assigned Reporting Manager -> Assigned Individual HR
-        st, emp_wfh = _req(base_url, "POST", "/wfh/apply", body={"start_date": d1, "end_date": d1, "reason": "Remote focus"}, headers=h_emp1)
-        assert st == 201 and emp_wfh["status"] == "pending_manager"
-        assert emp_wfh["manager_name"] == "Eng Manager"
-        assert emp_wfh["hr_name"] == "Test HR"
-        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_hr)[0] == 403
-        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_mgr2)[0] == 403
-        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_adm)[0] == 403
-        _, hr_track = _req(base_url, "GET", "/wfh/hr-tracking", headers=h_hr)
-        assert any(w["id"] == emp_wfh["id"] for w in hr_track)
-        _, hr2_track = _req(base_url, "GET", "/wfh/hr-tracking", headers=h_hr2)
-        assert all(w["id"] != emp_wfh["id"] for w in hr2_track)
-        _, adm_pending_wfh = _req(base_url, "GET", "/wfh/pending", headers=h_adm)
-        assert all(w["id"] != emp_wfh["id"] for w in adm_pending_wfh)
-        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_mgr1)[1]["status"] == "pending_hr"
-        # Non-assigned HR (hr2) must NOT see or review emp1's pending_hr request
-        _, hr2_pending = _req(base_url, "GET", "/wfh/pending", headers=h_hr2)
-        assert all(w["id"] != emp_wfh["id"] for w in hr2_pending)
-        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_hr2)[0] == 403
-        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_hr)[1]["status"] == "approved"
+        _, l_types = _req(base_url, "GET", "/leaves/types", headers=h_emp1)
+        assert len(l_types) > 0
+        lt_id = l_types[0]["id"]
 
-        # Manager / HR -> Director / CEO
-        st, mgr_wfh = _req(base_url, "POST", "/wfh/apply", body={"start_date": d1, "end_date": d1, "reason": "IT work"}, headers=h_mgr2)
-        assert st == 201 and mgr_wfh["status"] == "pending_leadership"
-        assert _req(base_url, "POST", f"/wfh/{mgr_wfh['id']}/review", body={"action": "approved"}, headers=h_dir)[1]["status"] == "approved"
+        # Employee Leave -> Assigned Reporting Manager & Assigned HR both get notification -> Manager -> HR -> Employee notified
+        st_lv, emp_lv = _req(base_url, "POST", "/leaves/apply", body={"leave_type_id": lt_id, "start_date": d1, "end_date": d1, "reason": "Medical appointment"}, headers=h_emp1)
+        assert st_lv == 201 and emp_lv["status"] == "pending_manager", emp_lv
+        assert emp_lv["manager_name"] == "Eng Manager"
+        assert emp_lv["hr_name"] == "Test HR"
 
-        st, hr_wfh = _req(base_url, "POST", "/wfh/apply", body={"start_date": d2, "end_date": d2, "reason": "HR work"}, headers=h_hr)
-        assert st == 201 and hr_wfh["status"] == "pending_leadership"
-        assert _req(base_url, "POST", f"/wfh/{hr_wfh['id']}/review", body={"action": "approved"}, headers=h_ceo)[1]["status"] == "approved"
+        _, mgr1_notifs_lv = _req(base_url, "GET", "/notifications/", headers=h_mgr1)
+        _, hr_notifs_lv = _req(base_url, "GET", "/notifications/", headers=h_hr)
+        assert any("Medical appointment" in n["message"] for n in mgr1_notifs_lv), mgr1_notifs_lv
+        assert any("Medical appointment" in n["message"] for n in hr_notifs_lv), hr_notifs_lv
 
-        # Admin -> Assigned Manager or HR
-        st, adm_wfh1 = _req(base_url, "POST", "/wfh/apply", body={"start_date": d1, "end_date": d1, "reason": "Admin with manager"}, headers=h_adm)
-        assert st == 201 and adm_wfh1["status"] == "pending_manager"
-        assert _req(base_url, "POST", f"/wfh/{adm_wfh1['id']}/review", body={"action": "approved"}, headers=h_adm)[0] == 403
-        assert _req(base_url, "POST", f"/wfh/{adm_wfh1['id']}/review", body={"action": "approved"}, headers=h_mgr1)[1]["status"] == "approved"
+        assert _req(base_url, "POST", f"/leaves/{emp_lv['id']}/review", body={"action": "approved"}, headers=h_hr)[0] == 403
+        assert _req(base_url, "POST", f"/leaves/{emp_lv['id']}/review", body={"action": "approved"}, headers=h_mgr2)[0] == 403
+        assert _req(base_url, "POST", f"/leaves/{emp_lv['id']}/review", body={"action": "approved"}, headers=h_adm)[0] == 403
+        _, hr_track_lv = _req(base_url, "GET", "/leaves/hr-tracking", headers=h_hr)
+        assert any(l["id"] == emp_lv["id"] for l in hr_track_lv)
+        _, hr2_track_lv = _req(base_url, "GET", "/leaves/hr-tracking", headers=h_hr2)
+        assert all(l["id"] != emp_lv["id"] for l in hr2_track_lv)
+
+        st_mgr_lv_rev, mgr_lv_rev = _req(base_url, "POST", f"/leaves/{emp_lv['id']}/review", body={"action": "approved"}, headers=h_mgr1)
+        assert st_mgr_lv_rev == 200 and mgr_lv_rev["decision"] == "approved" and mgr_lv_rev["approval_level"] == "manager"
+        _, hr_pending_lv = _req(base_url, "GET", "/leaves/pending", headers=h_hr)
+        assert any(l["id"] == emp_lv["id"] and l["status"] == "pending_hr" for l in hr_pending_lv)
+        _, hr2_pending_lv = _req(base_url, "GET", "/leaves/pending", headers=h_hr2)
+        assert all(l["id"] != emp_lv["id"] for l in hr2_pending_lv)
+        assert _req(base_url, "POST", f"/leaves/{emp_lv['id']}/review", body={"action": "approved"}, headers=h_hr2)[0] == 403
+        st_hr_lv_rev, hr_lv_rev = _req(base_url, "POST", f"/leaves/{emp_lv['id']}/review", body={"action": "approved", "comments": "Approved by HR"}, headers=h_hr)
+        assert st_hr_lv_rev == 200 and hr_lv_rev["decision"] == "approved" and hr_lv_rev["approval_level"] == "hr"
+        _, emp1_lv_list = _req(base_url, "GET", "/leaves/my-leaves", headers=h_emp1)
+        assert next(l for l in emp1_lv_list if l["id"] == emp_lv["id"])["status"] == "approved"
+
+        # Requester receives "Leave Approved" notification
+        _, emp1_notifs_after_app = _req(base_url, "GET", "/notifications/", headers=h_emp1)
+        assert any(n["title"] == "Leave Approved" for n in emp1_notifs_after_app), emp1_notifs_after_app
+
+        # Leave rejection also notifies requester ("Leave Rejected") & HR ("Leave Rejected by Manager")
+        st_lv_rej, emp_lv_rej = _req(base_url, "POST", "/leaves/apply", body={"leave_type_id": lt_id, "start_date": d3, "end_date": d3, "reason": "Personal trip"}, headers=h_emp1)
+        assert st_lv_rej == 201
+        st_rej_rev, rej_rev = _req(base_url, "POST", f"/leaves/{emp_lv_rej['id']}/review", body={"action": "rejected", "comments": "Sprint release"}, headers=h_mgr1)
+        assert st_rej_rev == 200 and rej_rev["decision"] == "rejected"
+        _, emp1_lv_list_rej = _req(base_url, "GET", "/leaves/my-leaves", headers=h_emp1)
+        assert next(l for l in emp1_lv_list_rej if l["id"] == emp_lv_rej["id"])["status"] == "rejected"
+        _, emp1_notifs_after_rej = _req(base_url, "GET", "/notifications/", headers=h_emp1)
+        assert any(n["title"] == "Leave Rejected" and "Sprint release" in n["message"] for n in emp1_notifs_after_rej), emp1_notifs_after_rej
+        _, hr_notifs_after_rej = _req(base_url, "GET", "/notifications/", headers=h_hr)
+        assert any(n["title"] == "Leave Rejected by Manager" for n in hr_notifs_after_rej), hr_notifs_after_rej
+
+        # Manager / HR Leave -> Director / CEO
+        st_mgr_lv, mgr_lv = _req(base_url, "POST", "/leaves/apply", body={"leave_type_id": lt_id, "start_date": d1, "end_date": d1, "reason": "IT break"}, headers=h_mgr2)
+        assert st_mgr_lv == 201 and mgr_lv["status"] == "pending_leadership"
+        assert _req(base_url, "POST", f"/leaves/{mgr_lv['id']}/review", body={"action": "approved"}, headers=h_dir)[1]["decision"] == "approved"
+
+        st_hr_lv, hr_lv = _req(base_url, "POST", "/leaves/apply", body={"leave_type_id": lt_id, "start_date": d2, "end_date": d2, "reason": "HR break"}, headers=h_hr)
+        assert st_hr_lv == 201 and hr_lv["status"] == "pending_leadership"
+        assert _req(base_url, "POST", f"/leaves/{hr_lv['id']}/review", body={"action": "approved"}, headers=h_ceo)[1]["decision"] == "approved"
+
+        # Admin Leave -> Assigned Manager or HR
+        st_adm_lv1, adm_lv1 = _req(base_url, "POST", "/leaves/apply", body={"leave_type_id": lt_id, "start_date": d1, "end_date": d1, "reason": "Admin with manager"}, headers=h_adm)
+        assert st_adm_lv1 == 201 and adm_lv1["status"] == "pending_manager"
+        assert _req(base_url, "POST", f"/leaves/{adm_lv1['id']}/review", body={"action": "approved"}, headers=h_adm)[0] == 403
+        assert _req(base_url, "POST", f"/leaves/{adm_lv1['id']}/review", body={"action": "approved"}, headers=h_mgr1)[1]["decision"] == "approved"
 
         st_upd, _ = _req(base_url, "PATCH", f"/employees/{adm['emp_id']}/assign", body={"manager_id": None}, headers=h_hr)
         assert st_upd == 200
-        st, adm_wfh2 = _req(base_url, "POST", "/wfh/apply", body={"start_date": d2, "end_date": d2, "reason": "Admin unassigned -> HR"}, headers=h_adm)
-        assert st == 201 and adm_wfh2["status"] == "pending_hr"
-        assert _req(base_url, "POST", f"/wfh/{adm_wfh2['id']}/review", body={"action": "approved"}, headers=h_hr)[1]["status"] == "approved"
-        print("[PASS] 5-role approvals verified (Admin routes to assigned Manager or HR)")
+        st_adm_lv2, adm_lv2 = _req(base_url, "POST", "/leaves/apply", body={"leave_type_id": lt_id, "start_date": d2, "end_date": d2, "reason": "Admin unassigned -> HR"}, headers=h_adm)
+        assert st_adm_lv2 == 201 and adm_lv2["status"] == "pending_hr"
+        assert _req(base_url, "POST", f"/leaves/{adm_lv2['id']}/review", body={"action": "approved"}, headers=h_hr)[1]["decision"] == "approved"
+
+        # WFH: ONLY Reporting Manager approves (HR cannot approve or track WFH)
+        st, emp_wfh = _req(base_url, "POST", "/wfh/apply", body={"start_date": d1, "end_date": d1, "reason": "Remote focus"}, headers=h_emp1)
+        assert st == 201 and emp_wfh["status"] == "pending_manager" and emp_wfh["hr_status"] == "skipped", emp_wfh
+        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_hr)[0] == 403
+        assert _req(base_url, "GET", "/wfh/pending", headers=h_hr)[0] == 403
+        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_mgr2)[0] == 403
+        assert _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_adm)[0] == 403
+        _, hr_track_wfh = _req(base_url, "GET", "/wfh/hr-tracking", headers=h_hr)
+        assert hr_track_wfh == []
+        _, hr_notifs_wfh = _req(base_url, "GET", "/notifications/", headers=h_hr)
+        assert all("Remote focus" not in n["message"] for n in hr_notifs_wfh)
+        wfh_app_st, wfh_app_res = _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_mgr1)
+        assert wfh_app_st == 200 and wfh_app_res["status"] == "approved", wfh_app_res
+        print("[PASS] 5-role Leave approvals (Manager+HR notifications) & Manager-only WFH verified")
 
         # 3. Scoped Employee Visibility & Search (and real DB employees Santhosh / Ashritha present)
         # Assign Project to emp1 & emp2 to verify Project/Department My Team grouping & Manager-only access
@@ -736,7 +787,31 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         st_logs, logs_res = _req(base_url, "GET", f"/attendance/logs?year={today_ist_d.year}&month={today_ist_d.month}", headers=h_mgr2)
         assert st_logs == 200 and len(logs_res) == today_ist_d.day, f"Expected {today_ist_d.day} daily log rows up to today, got {len(logs_res)}"
         assert any(r["attendance_date"] == today_ist_d.isoformat() for r in logs_res)
-        print("[PASS] Auto daily Attendance Log & Calendar (Week Off, Holiday, 9:30 AM - 6:30 PM) verified")
+
+        # HR-only Team Attendance with Last 30 Days & Yearly/Monthly filters from joining date
+        for non_hr_hdr in (h_mgr1, h_adm, h_ceo, h_emp1):
+            assert _req(base_url, "GET", "/attendance/team?days=30", headers=non_hr_hdr)[0] == 403
+            assert _req(base_url, "GET", "/attendance/team-bounds", headers=non_hr_hdr)[0] == 403
+        st_hr_t30, hr_t30 = _req(base_url, "GET", f"/attendance/team?days=30&q={emp1['email']}", headers=h_hr)
+        assert st_hr_t30 == 200 and any(r["employee_id"] == emp1["emp_id"] for r in hr_t30), hr_t30
+        st_hr_tm, hr_tm = _req(base_url, "GET", f"/attendance/team?year={today_ist_d.year}&month={today_ist_d.month}&q={mgr2['email']}", headers=h_hr)
+        assert st_hr_tm == 200 and len(hr_tm) == today_ist_d.day, hr_tm
+
+        # Yearly + Monthly history from employee's joining date (e.g., Aug 2024)
+        with Session(engine) as s:
+            mgr2_row = s.get(Employee, mgr2["emp_id"])
+            mgr2_row.joining_date = date(2024, 6, 1)
+            s.add(mgr2_row)
+            s.commit()
+        st_bounds, bounds_res = _req(base_url, "GET", "/attendance/team-bounds", headers=h_hr)
+        assert st_bounds == 200 and bounds_res["earliest_joining_date"] <= "2024-06-01", bounds_res
+        st_aug24, aug24_logs = _req(base_url, "GET", "/attendance/logs?year=2024&month=8", headers=h_mgr2)
+        assert st_aug24 == 200 and len(aug24_logs) == 31, f"Expected 31 logs for Aug 2024, got {len(aug24_logs)}"
+        st_may24, may24_logs = _req(base_url, "GET", "/attendance/logs?year=2024&month=5", headers=h_mgr2)
+        assert st_may24 == 200 and len(may24_logs) == 0, may24_logs
+        st_hr_aug24, hr_aug24 = _req(base_url, "GET", f"/attendance/team?year=2024&month=8&q={mgr2['email']}", headers=h_hr)
+        assert st_hr_aug24 == 200 and len(hr_aug24) == 31, len(hr_aug24)
+        print("[PASS] Auto daily Attendance Log, Calendar & HR-only Team Attendance (Yearly/Monthly from joining date) verified")
 
         # Session Refresh: /auth/refresh issues a valid replacement token
         st_ref, ref_res = _req(base_url, "POST", "/auth/refresh", headers=h_mgr2)
@@ -1072,6 +1147,26 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Clocked in at ${formatClockTime12(todayAtt.check_in)} ·" not in html
         assert "/attendance/logs" in html
         assert "/attendance/calendar" in html
+        assert "isHROnly" in att_tab_section
+        assert "Team Attendance" in att_tab_section
+        assert "/attendance/team?" in att_tab_section
+        assert "/attendance/team-bounds" in att_tab_section
+        assert "buildYearOptions" in att_tab_section
+        assert "Attendance Year" in att_tab_section and "Attendance Month" in att_tab_section
+        assert "Team Attendance Year" in att_tab_section and "Team Attendance Month" in att_tab_section
+        assert 'path="home/*"' in app_src
+        assert 'path="personal-details"' in app_src
+        assert 'path="documents"' in app_src
+        assert "NavLink" in home_tab_section
+        assert "/home/dashboard" in home_tab_section
+        assert "/home/personal-details" in home_tab_section
+        assert "/home/documents" in home_tab_section
+        assert "leaveDecisionNotifs" in home_tab_section
+        assert "/notifications/?unread_only=true" in home_tab_section
+        assert "leaveDecisionNotifs" not in src_map["pages/LeavesPage.jsx"]
+        assert "leaveDecisionNotifs" not in src_map["pages/WFHPage.jsx"]
+        assert "/notifications" not in src_map["pages/LeavesPage.jsx"]
+        assert "/notifications" not in src_map["pages/WFHPage.jsx"]
         assert "path: '/engage'" in layout_src
         assert "ANNOUNCEMENTS" in engage_tab_section
         assert "POLLS" in engage_tab_section
@@ -1099,7 +1194,7 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Your profile, contact" not in html
         assert "/employees/me/personal-details" in html
         assert "/leaves/hr-tracking" in html
-        assert "/wfh/hr-tracking" in html
+        assert "/wfh/hr-tracking" not in html
         assert "Help Desk" in html
         assert "/helpdesk/" in html
         assert "/helpdesk/categories" in html
@@ -1124,6 +1219,12 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Forgot password?" in html
         assert "/auth/forgot-password" in html
         assert "/auth/reset-password" in html
+        login_page_src = src_map["pages/LoginPage.jsx"]
+        assert "noValidate" in login_page_src
+        assert "Please fill the details" in login_page_src
+        assert "Invalid email" in login_page_src
+        assert "fieldErrors.email" in login_page_src
+        assert "fieldErrors.password" in login_page_src
         assert "Work Mode" in html
         assert "Location" in html
         assert "Hybrid" in html

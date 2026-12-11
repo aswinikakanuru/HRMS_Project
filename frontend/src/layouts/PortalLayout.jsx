@@ -15,7 +15,6 @@ export default function PortalLayout({
   onEmployeeUpdated,
   onLogout,
   showToast,
-  setHomeSubTabRequest,
 }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [picModalOpen, setPicModalOpen] = useState(false);
@@ -28,7 +27,7 @@ export default function PortalLayout({
   const location = useLocation();
 
   const navItems = [
-    { path: '/dashboard', label: 'Home', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
+    { path: '/home', label: 'Home', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
     { path: '/attendance', label: 'Attendance', icon: 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z' },
     { path: '/leaves', label: 'Leaves', icon: 'M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z' },
     { path: '/wfh', label: 'Work From Home', icon: 'M3 12l9-9 9 9M4 10v10a1 1 0 001 1h14a1 1 0 001-1V10' },
@@ -43,7 +42,18 @@ export default function PortalLayout({
 
   const roleBadge = user?.leadership_title ? `${user.role} · ${user.leadership_title}` : user?.role;
   const fullName = employee ? `${employee.firstname} ${employee.lastname}`.trim() : (user?.name || user?.email);
-  const currentPageTitle = navItems.find(n => location.pathname.startsWith(n.path))?.label || 'HRMS Portal';
+  const routeTitles = [
+    { match: '/home/personal-details', label: 'Personal Details', exact: false },
+    { match: '/home/documents', label: 'Documents', exact: false },
+    { match: '/home/dashboard', label: 'Dashboard', exact: false },
+    { match: '/home', label: 'Home', exact: true },
+  ];
+  const matchedSubTitle = routeTitles.find(rt =>
+    rt.exact
+      ? location.pathname === rt.match || location.pathname === `${rt.match}/`
+      : location.pathname.startsWith(rt.match)
+  )?.label;
+  const currentPageTitle = matchedSubTitle || navItems.find(n => location.pathname.startsWith(n.path))?.label || 'HRMS Portal';
 
   return (
     <div className="min-h-screen flex bg-slate-50">
@@ -130,8 +140,7 @@ export default function PortalLayout({
                         <button
                           type="button"
                           onClick={() => {
-                            navigate('/dashboard');
-                            setHomeSubTabRequest({ tab: 'personal', ts: Date.now() });
+                            navigate('/home/personal-details');
                             setProfileMenuOpen(false);
                           }}
                           className="w-full px-4 py-2.5 flex items-center gap-3 hover:bg-slate-50 text-left font-medium transition"

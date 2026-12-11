@@ -11,6 +11,7 @@ from models.leave_type import LeaveType
 from models.user import User
 from schemas.leave import LeaveApplyRequest, LeaveResponse, LeaveReviewRequest, LeaveTypeCreate
 from services.approval_service import (
+    _get_assigned_hr_users,
     filter_hr_awaiting_manager,
     filter_pending_for_reviewer,
     get_employee_user,
@@ -18,6 +19,7 @@ from services.approval_service import (
     notify_initial_approvers,
     process_tier_review,
 )
+from services.notification_service import send_notification
 
 
 def create_leave_type(session: Session, data: LeaveTypeCreate) -> LeaveType:
@@ -171,14 +173,28 @@ def apply_leave(session: Session, employee_id: int, data: LeaveApplyRequest) -> 
     session.refresh(new_leave)
 
     if init_state["status"] != "approved" and emp:
+        notif_title = "New Leave Application"
+        notif_msg = f"{emp.firstname} {emp.lastname} applied for leave ({data.start_date} to {data.end_date}). Reason: {data.reason}"
         notify_initial_approvers(
             session,
             req_user,
             emp,
             init_state["status"],
-            "New Leave Application",
-            f"{emp.firstname} {emp.lastname} applied for leave ({data.start_date} to {data.end_date}). Reason: {data.reason}",
+            notif_title,
+            notif_msg,
         )
+        # Ensure both Reporting Manager and HR receive leave request notifications for approval or rejection
+        if init_state["status"] == "pending_manager":
+            mgr_emp = session.get(Employee, emp.manager_id) if emp.manager_id else None
+            mgr_uid = mgr_emp.user_id if mgr_emp else None
+            for hr_u in _get_assigned_hr_users(session, emp):
+                if hr_u.id != mgr_uid and (not req_user or hr_u.id != req_user.id):
+                    send_notification(
+                        session,
+                        hr_u.id,
+                        notif_title,
+                        notif_msg,
+                    )
 
     return _format_leave(session, new_leave)
 

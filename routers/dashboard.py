@@ -54,6 +54,7 @@ def get_admin_dashboard(
         session.exec(select(WFHRequest).where(WFHRequest.status.in_(["pending_manager", "pending_hr", "pending_leadership"]))).all(),
         current_user,
         current_emp,
+        manager_only=True,
     )
     regs = filter_pending_for_reviewer(
         session,

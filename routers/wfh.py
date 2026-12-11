@@ -36,7 +36,7 @@ def get_my_wfh_requests(
 @router.get("/pending", response_model=list[WFHResponse])
 def get_pending_wfh(
     session: Session = Depends(get_session),
-    current_user: User = Depends(require_roles(["Leadership", "Admin", "HR", "Manager"])),
+    current_user: User = Depends(require_roles(["Leadership", "Admin", "Manager"])),
     current_emp: Employee = Depends(get_current_employee),
 ):
     return get_pending_wfh_service(session, current_user, current_emp)
@@ -56,7 +56,7 @@ def review_wfh(
     wfh_id: int,
     review_data: WFHReviewRequest,
     session: Session = Depends(get_session),
-    current_user: User = Depends(require_roles(["Leadership", "Admin", "HR", "Manager"])),
+    current_user: User = Depends(require_roles(["Leadership", "Admin", "Manager"])),
     current_emp: Employee = Depends(get_current_employee),
 ):
     return review_wfh_service(session, wfh_id, review_data, current_user, current_emp)

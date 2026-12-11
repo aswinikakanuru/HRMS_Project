@@ -63,7 +63,7 @@ def apply_wfh(session: Session, employee_id: int, data: WFHApplyRequest) -> WFHR
 
     emp = session.get(Employee, employee_id)
     req_user = get_employee_user(session, emp)
-    init_state = get_initial_approval_state(session, req_user, emp)
+    init_state = get_initial_approval_state(session, req_user, emp, manager_only=True)
 
     new_wfh = WFHRequest(
         employee_id=employee_id,
@@ -111,7 +111,7 @@ def get_pending_wfh(
             WFHRequest.status.in_(["pending_manager", "pending_hr", "pending_leadership"])
         )
     ).all()
-    filtered = filter_pending_for_reviewer(session, rows, reviewer_user, reviewer_emp)
+    filtered = filter_pending_for_reviewer(session, rows, reviewer_user, reviewer_emp, manager_only=True)
     return [_format_wfh(session, w) for w in filtered]
 
 
@@ -120,11 +120,7 @@ def get_hr_awaiting_manager_wfh(
     reviewer_user: User,
     reviewer_emp: Optional[Employee],
 ) -> list[WFHResponse]:
-    rows = session.exec(
-        select(WFHRequest).where(WFHRequest.status == "pending_manager")
-    ).all()
-    filtered = filter_hr_awaiting_manager(session, rows, reviewer_user, reviewer_emp)
-    return [_format_wfh(session, w) for w in filtered]
+    return []
 
 
 def review_wfh(
@@ -148,6 +144,7 @@ def review_wfh(
         raw_action=review_data.action,
         comments=review_data.comments,
         request_label="Work From Home",
+        manager_only=True,
     )
     session.add(wfh_req)
     session.commit()

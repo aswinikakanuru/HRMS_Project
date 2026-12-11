@@ -680,13 +680,36 @@ def get_team_attendance(
     q: Optional[str] = None,
     department_id: Optional[int] = None,
     manager_id: Optional[int] = None,
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+    days: Optional[int] = None,
 ) -> list[AttendanceResponse]:
-    visible_ids = get_visible_employee_ids(session, current_user, current_emp)
-    emp_query = select(Employee)
-    if visible_ids is not None:
-        if not visible_ids:
+    if current_user.role != "HR":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only HR can access team attendance.",
+        )
+
+    today_ist = get_now_ist().date()
+    if days is not None and year is None and month is None:
+        range_end = today_ist
+        range_start = today_ist - timedelta(days=days - 1)
+    elif year is not None or month is not None:
+        target_year = year or today_ist.year
+        target_month = month or today_ist.month
+        if target_month < 1 or target_month > 12:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Month must be between 1 and 12")
+        month_start = date(target_year, target_month, 1)
+        month_end = date(target_year, target_month, calendar.monthrange(target_year, target_month)[1])
+        if month_start > today_ist:
             return []
-        emp_query = emp_query.where(Employee.id.in_(visible_ids))
+        range_start = month_start
+        range_end = min(month_end, today_ist)
+    else:
+        range_end = today_ist
+        range_start = today_ist - timedelta(days=29)
+
+    emp_query = select(Employee).where(Employee.employee_status == "active").order_by(Employee.firstname, Employee.lastname)
     if department_id:
         emp_query = emp_query.where(Employee.department_id == department_id)
     if manager_id:
@@ -705,12 +728,35 @@ def get_team_attendance(
     if not emp_ids:
         return []
 
+    holiday_map = {h.holiday_date: h for h in session.exec(select(Holiday)).all()}
+    for e in emps:
+        sync_employee_attendance_days(session, e.id, start_date=range_start, end_date=range_end)
+
     records = session.exec(
         select(Attendance)
-        .where(Attendance.employee_id.in_(emp_ids))
-        .order_by(Attendance.attendance_date.desc(), Attendance.id.desc())
+        .where(
+            Attendance.employee_id.in_(emp_ids),
+            Attendance.attendance_date >= range_start,
+            Attendance.attendance_date <= range_end,
+        )
+        .order_by(Attendance.attendance_date.desc(), Attendance.employee_id.asc(), Attendance.id.desc())
     ).all()
-    return [_format_attendance(session, r) for r in records[:100]]
+    return [_format_attendance(session, r, holiday_map=holiday_map) for r in records[:2000]]
+
+
+def get_team_attendance_bounds(session: Session) -> dict:
+    today_ist = get_now_ist().date()
+    active_emps = session.exec(
+        select(Employee.joining_date).where(Employee.employee_status == "active")
+    ).all()
+    valid_dates = [d for d in active_emps if d is not None]
+    earliest = min(valid_dates) if valid_dates else today_ist
+    if earliest > today_ist:
+        earliest = today_ist
+    return {
+        "earliest_joining_date": str(earliest),
+        "today_date": str(today_ist),
+    }
 
 
 def get_team_today_summary(

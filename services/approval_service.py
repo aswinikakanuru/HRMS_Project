@@ -88,16 +88,42 @@ def get_initial_approval_state(
     session: Session,
     requester_user: Optional[User],
     requester_emp: Employee,
+    manager_only: bool = False,
 ) -> dict:
     """
-    5-role approval routing:
-    - Employee -> Tier 1 Manager (pending_manager), then Tier 2 HR (pending_hr)
-    - Manager / HR -> Director or CEO (pending_leadership)
-    - Admin -> Assigned Manager (pending_manager) or HR (pending_hr)
-    - Director (Leadership non-CEO) -> CEO (pending_leadership)
-    - CEO -> Auto-approved
+    Approval routing:
+    - Standard 5-role routing (manager_only=False):
+      - Employee -> Tier 1 Manager (pending_manager), then Tier 2 HR (pending_hr)
+      - Manager / HR -> Director or CEO (pending_leadership)
+      - Admin -> Assigned Manager (pending_manager) or HR (pending_hr)
+      - Director (Leadership non-CEO) -> CEO (pending_leadership)
+      - CEO -> Auto-approved
+    - Manager-only routing (manager_only=True, used for WFH):
+      - Assigned Manager approves/rejects directly (hr_status='skipped'), else Leadership.
     """
     role = requester_user.role if requester_user else "Employee"
+
+    if manager_only:
+        if role == "Leadership" and is_ceo_user(requester_user):
+            return {
+                "status": "approved",
+                "manager_status": "skipped",
+                "hr_status": "skipped",
+                "leadership_status": "approved",
+            }
+        if requester_emp.manager_id:
+            return {
+                "status": "pending_manager",
+                "manager_status": "pending",
+                "hr_status": "skipped",
+                "leadership_status": "skipped",
+            }
+        return {
+            "status": "pending_leadership",
+            "manager_status": "skipped",
+            "hr_status": "skipped",
+            "leadership_status": "pending",
+        }
 
     if role == "Employee":
         if requester_emp.manager_id:
@@ -216,6 +242,7 @@ def process_tier_review(
     raw_action: str,
     comments: Optional[str],
     request_label: str,
+    manager_only: bool = False,
 ) -> tuple[str, str]:
     clean_action = raw_action.lower().strip()
     if clean_action in ["approve", "approved"]:
@@ -251,11 +278,11 @@ def process_tier_review(
             requester_emp.hr_id is None
             or (reviewer_emp is not None and requester_emp.hr_id == reviewer_emp.id)
         )
-        can_hr_review_admin = is_admin_req and reviewer_role == "HR" and is_assigned_hr_for_admin
+        can_hr_review_admin = (not manager_only) and is_admin_req and reviewer_role == "HR" and is_assigned_hr_for_admin
         if not (is_assigned_mgr or can_hr_review_admin):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only the assigned reporting manager can review at Tier 1.",
+                detail="Only the assigned reporting manager can review WFH requests." if manager_only else "Only the assigned reporting manager can review at Tier 1.",
             )
         level = "hr" if can_hr_review_admin else "manager"
         if can_hr_review_admin:
@@ -267,7 +294,16 @@ def process_tier_review(
 
         if action == "rejected":
             req_obj.status = "rejected"
-        elif requester_user and requester_user.role == "Employee":
+            if request_label == "Leave" and level != "hr":
+                for hr_u in _get_assigned_hr_users(session, requester_emp):
+                    if hr_u.id != reviewer_user.id:
+                        send_notification(
+                            session,
+                            hr_u.id,
+                            "Leave Rejected by Manager",
+                            f"{requester_emp.firstname} {requester_emp.lastname}'s Leave request was rejected by {reviewer_user.name}. Comments: {comments or 'None'}",
+                        )
+        elif (not manager_only) and requester_user and requester_user.role == "Employee":
             req_obj.status = "pending_hr"
             req_obj.hr_status = "pending"
             for hr_u in _get_assigned_hr_users(session, requester_emp):
@@ -281,6 +317,11 @@ def process_tier_review(
             req_obj.status = "approved"
 
     elif curr_status == "pending_hr":
+        if manager_only:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the assigned reporting manager can review WFH requests.",
+            )
         can_mgr_review_unassigned_admin = (
             is_admin_req and requester_emp.manager_id is None and reviewer_role == "Manager"
         )
@@ -347,6 +388,7 @@ def filter_pending_for_reviewer(
     requests: list,
     reviewer_user: User,
     reviewer_emp: Optional[Employee],
+    manager_only: bool = False,
 ) -> list:
     """Filter pending requests strictly by reviewer's role & assigned hierarchy."""
     emp_map = {e.id: e for e in session.exec(select(Employee)).all()}
@@ -370,6 +412,28 @@ def filter_pending_for_reviewer(
             and req_emp is not None
             and req_emp.manager_id == reviewer_emp.id
         )
+
+        if manager_only:
+            if req.status == "pending_manager" and is_assigned_mgr:
+                filtered.append(req)
+            elif req.status == "pending_leadership":
+                if is_ceo:
+                    filtered.append(req)
+                elif role == "Leadership" and not (req_user and req_user.role == "Leadership"):
+                    in_scope = (
+                        reviewer_emp is not None
+                        and req_emp is not None
+                        and (
+                            req_emp.manager_id == reviewer_emp.id
+                            or (
+                                reviewer_emp.department_id is not None
+                                and req_emp.department_id == reviewer_emp.department_id
+                            )
+                        )
+                    )
+                    if in_scope:
+                        filtered.append(req)
+            continue
 
         if is_ceo:
             if req.status == "pending_leadership" or (req.status == "pending_manager" and is_assigned_mgr):

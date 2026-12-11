@@ -33,6 +33,7 @@ from services.attendance_service import (
     get_pending_overtime as get_pending_overtime_service,
     get_pending_regularisations as get_pending_regularisations_service,
     get_team_attendance as get_team_attendance_service,
+    get_team_attendance_bounds as get_team_attendance_bounds_service,
     get_team_today_summary as get_team_today_summary_service,
     get_today_attendance as get_today_attendance_service,
     review_overtime as review_overtime_service,
@@ -101,11 +102,32 @@ def get_team_attendance(
     q: Optional[str] = Query(None, description="Search employee name, code, or email"),
     department_id: Optional[int] = Query(None, description="Filter by department"),
     manager_id: Optional[int] = Query(None, description="Filter by manager"),
+    year: Optional[int] = Query(None),
+    month: Optional[int] = Query(None),
+    days: Optional[int] = Query(None, ge=1, le=90),
     session: Session = Depends(get_session),
-    current_user: User = Depends(require_roles(["Leadership", "Admin", "Manager", "HR"])),
+    current_user: User = Depends(require_roles(["HR"])),
     current_emp: Employee = Depends(get_current_employee),
 ):
-    return get_team_attendance_service(session, current_user, current_emp, q=q, department_id=department_id, manager_id=manager_id)
+    return get_team_attendance_service(
+        session,
+        current_user,
+        current_emp,
+        q=q,
+        department_id=department_id,
+        manager_id=manager_id,
+        year=year,
+        month=month,
+        days=days,
+    )
+
+
+@router.get("/team-bounds")
+def get_team_attendance_bounds(
+    session: Session = Depends(get_session),
+    _: User = Depends(require_roles(["HR"])),
+):
+    return get_team_attendance_bounds_service(session)
 
 
 @router.get("/team-today-summary", response_model=TeamTodaySummaryResponse)

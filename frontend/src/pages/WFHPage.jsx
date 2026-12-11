@@ -4,9 +4,9 @@ import RequestRoutingBadges from '../components/RequestRoutingBadges';
 import { formatStatusLabel, statusPillClass } from '../utils/formatters';
 
 export default function WFHPage({ user, employee, isManager, showToast }) {
+  const isHROnly = user?.role === 'HR';
   const [myWfh, setMyWfh] = useState([]);
   const [pendingWfh, setPendingWfh] = useState([]);
-  const [hrTrackingWfh, setHrTrackingWfh] = useState([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -15,10 +15,9 @@ export default function WFHPage({ user, employee, isManager, showToast }) {
   const loadAll = useCallback(async () => {
     try {
       if (employee) setMyWfh(await api('/wfh/my-requests'));
-      if (isManager) setPendingWfh(await api('/wfh/pending'));
-      if (user?.role === 'HR') setHrTrackingWfh(await api('/wfh/hr-tracking'));
+      if (isManager && !isHROnly) setPendingWfh(await api('/wfh/pending'));
     } catch {}
-  }, [employee, isManager, user]);
+  }, [employee, isManager, isHROnly]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
@@ -51,7 +50,7 @@ export default function WFHPage({ user, employee, isManager, showToast }) {
         <button onClick={() => setModalOpen(true)} className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-xs">+ Request WFH</button>
       </div>
 
-      {isManager && pendingWfh.length > 0 && (
+      {isManager && !isHROnly && pendingWfh.length > 0 && (
         <div className="bg-white rounded-2xl border border-amber-200 shadow-sm overflow-hidden">
           <div className="px-6 py-3.5 bg-amber-50/70 border-b border-amber-100 font-bold text-amber-900 text-xs uppercase tracking-wider">Pending WFH Approvals ({pendingWfh.length})</div>
           <div className="divide-y divide-slate-100">
@@ -65,30 +64,6 @@ export default function WFHPage({ user, employee, isManager, showToast }) {
                   <button onClick={() => handleReview(req.id, 'approve')} className="px-3.5 py-1.5 bg-emerald-600 text-white font-semibold rounded-xl">Approve</button>
                   <button onClick={() => handleReview(req.id, 'reject')} className="px-3.5 py-1.5 bg-rose-600 text-white font-semibold rounded-xl">Reject</button>
                 </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {user?.role === 'HR' && hrTrackingWfh.length > 0 && (
-        <div className="bg-white rounded-2xl border border-violet-200 shadow-sm overflow-hidden">
-          <div className="px-6 py-3.5 bg-violet-50/70 border-b border-violet-100 font-bold text-violet-900 text-xs uppercase tracking-wider">
-            Sent Requests Awaiting Manager ({hrTrackingWfh.length})
-          </div>
-          <div className="divide-y divide-slate-100">
-            {hrTrackingWfh.map(req => (
-              <div key={req.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-bold text-slate-900 text-sm">{req.employee_name}</span>
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 ring-1 ring-amber-200">
-                      Awaiting Manager ({req.manager_name || 'Assigned Manager'})
-                    </span>
-                  </div>
-                  <div className="text-slate-600 mt-1">{req.start_date} to {req.end_date} · {req.reason}</div>
-                </div>
-                <RequestRoutingBadges item={req} />
               </div>
             ))}
           </div>

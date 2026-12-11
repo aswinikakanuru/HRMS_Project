@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useOutletContext } from 'react-router-dom';
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { API_BASE, api } from '../api/client';
 import Avatar from '../components/Avatar';
 import RequestRoutingBadges from '../components/RequestRoutingBadges';
@@ -11,14 +11,15 @@ import {
   statusPillClass,
 } from '../utils/formatters';
 
-export default function DashboardPage({ user, employee, showToast, onEmployeeUpdated, homeSubTabRequest }) {
+export default function DashboardPage({ user, employee, showToast, onEmployeeUpdated, onNotifsUpdated }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const outletCtx = useOutletContext() || {};
   const onOpenPicModal = outletCtx.onOpenPicModal || (() => {});
-  const [homeSubTab, setHomeSubTab] = useState('dashboard');
-  useEffect(() => {
-    if (homeSubTabRequest?.tab) setHomeSubTab(homeSubTabRequest.tab);
-  }, [homeSubTabRequest]);
+  const isHomeDashboardActive =
+    location.pathname === '/home' ||
+    location.pathname === '/home/' ||
+    location.pathname.startsWith('/home/dashboard');
   const [documents, setDocuments] = useState([]);
   const [docModalOpen, setDocModalOpen] = useState(false);
   const [docType, setDocType] = useState('Aadhaar');
@@ -29,6 +30,7 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
   const [overview, setOverview] = useState(null);
   const [celebrations, setCelebrations] = useState({ birthdays: [], work_anniversaries: [] });
   const [histData, setHistData] = useState({ leave_history: [], wfh_history: [] });
+  const [notifications, setNotifications] = useState([]);
   const [histTab, setHistTab] = useState('all');
   const [dirQuery, setDirQuery] = useState('');
   const [dirResults, setDirResults] = useState([]);
@@ -73,20 +75,24 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
   const loadData = useCallback(async () => {
     try {
       const celebPromise = api('/dashboard/celebrations').catch(() => ({ birthdays: [], work_anniversaries: [] }));
+      const notifPromise = api('/notifications/?unread_only=true').catch(() => []);
       if (employee) {
-        const [sum, hist, celeb, docs] = await Promise.all([
+        const [sum, hist, celeb, docs, notifs] = await Promise.all([
           api('/dashboard/my-summary'),
           api('/dashboard/history'),
           celebPromise,
           api('/employees/me/documents').catch(() => []),
+          notifPromise,
         ]);
         setSummary(sum);
         if (hist) setHistData(hist);
         if (celeb) setCelebrations(celeb);
         if (Array.isArray(docs)) setDocuments(docs);
+        if (Array.isArray(notifs)) setNotifications(notifs);
       } else {
-        const celeb = await celebPromise;
+        const [celeb, notifs] = await Promise.all([celebPromise, notifPromise]);
         if (celeb) setCelebrations(celeb);
+        if (Array.isArray(notifs)) setNotifications(notifs);
       }
       if (['Leadership', 'Admin', 'HR', 'Manager'].includes(user?.role)) {
         setOverview(await api('/dashboard/overview'));
@@ -95,6 +101,14 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
       setLoading(false);
     }
   }, [employee, user]);
+
+  const handleDismissLeaveNotification = async (notifId) => {
+    setNotifications(prev => prev.filter(n => n.id !== notifId));
+    try {
+      await api(`/notifications/${notifId}`);
+      if (onNotifsUpdated) onNotifsUpdated();
+    } catch {}
+  };
 
   
   useEffect(() => { loadData(); }, [loadData]);
@@ -220,35 +234,12 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
 
   const birthdaysList = celebrations?.birthdays || [];
   const anniversariesList = celebrations?.work_anniversaries || [];
+  const leaveDecisionNotifs = notifications.filter(n => {
+    const t = (n.title || '').trim().toLowerCase();
+    return t === 'leave approved' || t === 'leave rejected';
+  });
 
-  return (
-    <div className="space-y-6">
-      {/* Home Sub-Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
-        <button
-          type="button"
-          onClick={() => setHomeSubTab('dashboard')}
-          className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${homeSubTab === 'dashboard' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'}`}
-        >
-          Dashboard
-        </button>
-        <button
-          type="button"
-          onClick={() => setHomeSubTab('personal')}
-          className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${homeSubTab === 'personal' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'}`}
-        >
-          Personal Details
-        </button>
-        <button
-       type="button"
-       onClick={() => setHomeSubTab('documents')}
-       className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${homeSubTab === 'documents' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'}`}
-     >
-       Documents
-     </button>
-      </div>
-
-      {homeSubTab === 'dashboard' && (
+  const dashboardSection = (
         <>
       {/* Keka-style Company People Search Bar */}
       <div className="relative">
@@ -401,9 +392,51 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
         </div>
       </div>
 
+      {/* Leave Approval / Rejection Notifications (Home Dashboard Only) */}
+      {leaveDecisionNotifs.length > 0 && (
+        <div className="space-y-2.5">
+          {leaveDecisionNotifs.map(n => {
+            const isApproved = (n.title || '').trim().toLowerCase() === 'leave approved';
+            return (
+              <div
+                key={n.id}
+                className={`rounded-2xl border p-4 shadow-sm flex items-start justify-between gap-4 ${
+                  isApproved
+                    ? 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+                    : 'bg-rose-50/80 border-rose-200 text-rose-950'
+                }`}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                      isApproved ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+                    }`}>
+                      {isApproved ? 'Approved' : 'Rejected'}
+                    </span>
+                    <span className="text-xs font-bold">{n.title}</span>
+                    {n.created_at && (
+                      <span className="text-[10px] opacity-60">{new Date(n.created_at).toLocaleString()}</span>
+                    )}
+                  </div>
+                  <div className="text-xs opacity-90">{n.message}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDismissLeaveNotification(n.id)}
+                  title="Dismiss notification"
+                  className="text-xs font-bold opacity-60 hover:opacity-100 px-2 py-1 rounded-lg"
+                >
+                  ✕
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Role-scoped Pending Approvals */}
       {overview && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className={`grid grid-cols-1 ${user?.role === 'HR' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-4`}>
           <div className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm">
             <div className="text-xs font-semibold text-slate-400">Total Workforce</div>
             <div className="text-2xl font-extrabold text-slate-900 mt-1">{overview.total_employees}</div>
@@ -412,10 +445,12 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
             <div className="text-xs font-semibold text-slate-400">Pending Leaves</div>
             <div className="text-2xl font-extrabold text-amber-600 mt-1">{overview.pending_approvals?.leaves || 0}</div>
           </div>
-          <div onClick={() => navigate('/wfh')} className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm cursor-pointer hover:border-indigo-300 transition">
-            <div className="text-xs font-semibold text-slate-400">Pending WFH</div>
-            <div className="text-2xl font-extrabold text-indigo-600 mt-1">{overview.pending_approvals?.wfh || 0}</div>
-          </div>
+          {user?.role !== 'HR' && (
+            <div onClick={() => navigate('/wfh')} className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm cursor-pointer hover:border-indigo-300 transition">
+              <div className="text-xs font-semibold text-slate-400">Pending WFH</div>
+              <div className="text-2xl font-extrabold text-indigo-600 mt-1">{overview.pending_approvals?.wfh || 0}</div>
+            </div>
+          )}
         </div>
       )}
 
@@ -610,9 +645,9 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
         </div>
       </div>
         </>
-      )}
+  );
 
-      {homeSubTab === 'personal' && (
+  const personalSection = (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
             <h3 className="font-bold text-slate-900 text-base">Personal Details</h3>
@@ -702,9 +737,9 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
             </div>
           </div>
         </div>
-      )}
+  );
 
-      {homeSubTab === 'documents' && (
+  const documentsSection = (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
             <h3 className="font-bold text-slate-900 text-base">Documents</h3>
@@ -753,7 +788,51 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
             </table>
           </div>
         </div>
-      )}
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Home Sub-Tabs (React Router) */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+        <NavLink
+          to="/home/dashboard"
+          className={() =>
+            `px-4 py-2 rounded-xl text-xs font-semibold transition ${
+              isHomeDashboardActive ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'
+            }`
+          }
+        >
+          Dashboard
+        </NavLink>
+        <NavLink
+          to="/home/personal-details"
+          className={({ isActive }) =>
+            `px-4 py-2 rounded-xl text-xs font-semibold transition ${
+              isActive ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'
+            }`
+          }
+        >
+          Personal Details
+        </NavLink>
+        <NavLink
+          to="/home/documents"
+          className={({ isActive }) =>
+            `px-4 py-2 rounded-xl text-xs font-semibold transition ${
+              isActive ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'
+            }`
+          }
+        >
+          Documents
+        </NavLink>
+      </div>
+
+      <Routes>
+        <Route index element={dashboardSection} />
+        <Route path="dashboard" element={dashboardSection} />
+        <Route path="personal-details" element={personalSection} />
+        <Route path="documents" element={documentsSection} />
+        <Route path="*" element={<Navigate to="/home" replace />} />
+      </Routes>
 
       {docModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
