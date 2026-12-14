@@ -341,13 +341,16 @@ def seed_leave_types():
     from models.leave_type import LeaveType
 
     leave_catalog = [
-        ("Casual Leave", 12, "Personal errands and short planned or urgent time off"),
-        ("Sick Leave", 8, "Medical recovery, illness, or doctor consultations"),
-        ("Earned / Privilege Leave", 15, "Planned vacations and extended annual time off"),
+        ("Annual Leave", 12, "Combined annual paid leave balance (12 days/year from Jan to Dec across Casual, Sick, Earned & general leaves, accrued monthly from joining date)"),
+        ("Casual Leave", 12, "Part of combined 12-day Annual Leave pool for short planned or urgent time off"),
+        ("Sick Leave", 12, "Part of combined 12-day Annual Leave pool for medical recovery, illness, or doctor consultations"),
+        ("Earned / Privilege Leave", 12, "Part of combined 12-day Annual Leave pool for planned vacations and extended time off"),
+        ("Unpaid Leave", 10, "Loss-of-pay leave when paid leave balances are exhausted"),
+        ("Maternity Leave", 180, "Paid maternity care and recovery leave (separate from combined Annual Leave)"),
         ("On Duty (Client / Field Work)", 30, "Official client visits, sales/marketing field work, events & business travel"),
-        ("Compensatory Off", 6, "Comp-off earned for weekend, holiday, or on-call release work"),
-        ("Bereavement Leave", 5, "Compassionate leave for immediate family bereavement"),
-        ("Parental Leave", 15, "Maternity or paternity care leave"),
+        ("Compensatory Off", 12, "Part of combined 12-day Annual Leave pool earned for weekend, holiday, or on-call work"),
+        ("Bereavement Leave", 12, "Part of combined 12-day Annual Leave pool for immediate family bereavement"),
+        ("Parental Leave", 12, "Part of combined 12-day Annual Leave pool for paternity or adoptive care"),
     ]
 
     with Session(engine) as session:

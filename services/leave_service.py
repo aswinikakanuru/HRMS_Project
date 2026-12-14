@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+import calendar
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from fastapi import HTTPException, status
 from sqlmodel import Session, select
@@ -51,8 +52,124 @@ def get_active_leave_types(session: Session) -> list[LeaveType]:
     return unique_types
 
 
+ANNUAL_POOL_QUOTA = 12.0
+SEPARATE_LEAVE_KEYS = {
+    "unpaid leave",
+    "maternity leave",
+    "on duty (client / field work)",
+}
+ACCRUAL_LEAVE_KEYS = {
+    "annual leave",
+}
+PRIMARY_LEAVE_KEYS = {
+    "annual leave",
+    "unpaid leave",
+}
+OTHER_DISPLAY_KEYS = {
+    "maternity leave",
+}
+BALANCE_SORT_ORDER = {
+    "annual leave": 0,
+    "unpaid leave": 1,
+    "maternity leave": 2,
+}
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _year_quota_for_employee(annual_quota: float, joining_date: Optional[date], year: int) -> float:
+    if annual_quota <= 0:
+        return 0.0
+    year_start = date(year, 1, 1)
+    year_end = date(year, 12, 31)
+    if joining_date and joining_date > year_end:
+        return 0.0
+    days_in_year = 366 if calendar.isleap(year) else 365
+    if joining_date and joining_date > year_start:
+        remaining_days_in_year = max(0, (year_end - joining_date).days + 1)
+        return min(float(annual_quota), round((remaining_days_in_year / days_in_year) * float(annual_quota), 2))
+    return float(annual_quota)
+
+
+def _compute_annual_pool_stats(
+    annual_quota: float,
+    joining_date: Optional[date],
+    today: date,
+    approved_leaves: Optional[list[LeaveRequest]] = None,
+) -> dict:
+    """
+    Calculate annual pool stats (12 days/year from Jan to Dec) with month-to-month
+    accrual carry-forward within the current calendar year only (no year-to-year carry-forward).
+    """
+    if annual_quota <= 0:
+        return {
+            "accrued_so_far": 0.0,
+            "annual_quota": 0.0,
+            "consumed_days": 0,
+            "available_days": 0.0,
+            "remaining_days": 0.0,
+        }
+
+    approved_leaves = approved_leaves or []
+    curr_quota = _year_quota_for_employee(annual_quota, joining_date, today.year)
+    year_start = date(today.year, 1, 1)
+    effective_start = max(year_start, joining_date) if joining_date else year_start
+    days_in_year = 366 if calendar.isleap(today.year) else 365
+
+    if effective_start > today:
+        curr_accrued = 0.0
+    else:
+        # Unused leaves from earlier months carry forward automatically month-to-month within the year
+        elapsed_days = (today - effective_start).days + 1
+        curr_accrued = min(curr_quota, max(0.0, round((elapsed_days / days_in_year) * float(annual_quota), 2)))
+
+    curr_consumed = sum(
+        (l.end_date - l.start_date).days + 1
+        for l in approved_leaves
+        if l.start_date.year >= today.year
+    )
+    available_days = round(max(0.0, curr_accrued - curr_consumed), 2)
+    remaining_days = round(max(0.0, curr_quota - curr_consumed), 2)
+
+    return {
+        "accrued_so_far": curr_accrued,
+        "annual_quota": curr_quota,
+        "consumed_days": curr_consumed,
+        "available_days": available_days,
+        "remaining_days": remaining_days,
+    }
+
+
 def get_leave_balances(session: Session, employee_id: int) -> list[dict]:
     leave_types = get_active_leave_types(session)
+    emp = session.get(Employee, employee_id)
+    today_ist = datetime.now(IST).date()
+    joining_date = emp.joining_date if emp else None
+
+    pool_types = [
+        lt for lt in leave_types
+        if (lt.name or "").strip().lower() not in SEPARATE_LEAVE_KEYS
+    ]
+    pool_type_ids = [lt.id for lt in pool_types if lt.id is not None]
+    combined_type_names = [
+        lt.name for lt in pool_types if (lt.name or "").strip().lower() != "annual leave"
+    ]
+
+    pool_approved = session.exec(
+        select(LeaveRequest).where(
+            LeaveRequest.employee_id == employee_id,
+            LeaveRequest.leave_type_id.in_(pool_type_ids) if pool_type_ids else False,
+            LeaveRequest.status == "approved",
+        )
+    ).all() if pool_type_ids else []
+    pool_pending = session.exec(
+        select(LeaveRequest).where(
+            LeaveRequest.employee_id == employee_id,
+            LeaveRequest.leave_type_id.in_(pool_type_ids) if pool_type_ids else False,
+            LeaveRequest.status.in_(["pending_manager", "pending_hr", "pending_leadership"]),
+        )
+    ).all() if pool_type_ids else []
+    pool_pending_days = sum((l.end_date - l.start_date).days + 1 for l in pool_pending)
+
     balances = []
     seen = set()
 
@@ -62,26 +179,70 @@ def get_leave_balances(session: Session, employee_id: int) -> list[dict]:
             continue
         seen.add(key)
 
-        approved_leaves = session.exec(
-            select(LeaveRequest).where(
-                LeaveRequest.employee_id == employee_id,
-                LeaveRequest.leave_type_id == lt.id,
-                LeaveRequest.status == "approved",
-            )
-        ).all()
+        is_primary = key in PRIMARY_LEAVE_KEYS
+        is_other_display = key in OTHER_DISPLAY_KEYS
+        if not (is_primary or is_other_display):
+            # Combined types (Casual Leave, Sick Leave, Earned Leave, etc.) roll into Annual Leave
+            continue
 
-        used_days = sum((l.end_date - l.start_date).days + 1 for l in approved_leaves)
-        remaining_days = max(0, lt.annual_quota - used_days)
+        if key == "annual leave":
+            base_quota = float(lt.annual_quota or ANNUAL_POOL_QUOTA)
+            stats = _compute_annual_pool_stats(base_quota, joining_date, today_ist, pool_approved)
+            balances.append({
+                "leave_type_id": lt.id,
+                "leave_type": lt.name,
+                "leave_type_name": lt.name,
+                "description": lt.description,
+                "annual_quota": stats["annual_quota"],
+                "yearly_quota": base_quota,
+                "used_days": stats["consumed_days"],
+                "consumed_days": stats["consumed_days"],
+                "pending_days": pool_pending_days,
+                "remaining_days": stats["remaining_days"],
+                "accrued_so_far": stats["accrued_so_far"],
+                "available_days": stats["available_days"],
+                "is_accrual": True,
+                "is_primary": True,
+                "combined_leave_types": combined_type_names,
+            })
+        else:
+            approved_leaves = session.exec(
+                select(LeaveRequest).where(
+                    LeaveRequest.employee_id == employee_id,
+                    LeaveRequest.leave_type_id == lt.id,
+                    LeaveRequest.status == "approved",
+                )
+            ).all()
+            pending_leaves = session.exec(
+                select(LeaveRequest).where(
+                    LeaveRequest.employee_id == employee_id,
+                    LeaveRequest.leave_type_id == lt.id,
+                    LeaveRequest.status.in_(["pending_manager", "pending_hr", "pending_leadership"]),
+                )
+            ).all()
 
-        balances.append({
-            "leave_type_id": lt.id,
-            "leave_type": lt.name,
-            "leave_type_name": lt.name,
-            "annual_quota": lt.annual_quota,
-            "used_days": used_days,
-            "remaining_days": remaining_days,
-        })
+            used_days = sum((l.end_date - l.start_date).days + 1 for l in approved_leaves)
+            pending_days = sum((l.end_date - l.start_date).days + 1 for l in pending_leaves)
+            remaining_days = max(0, lt.annual_quota - used_days)
+            balances.append({
+                "leave_type_id": lt.id,
+                "leave_type": lt.name,
+                "leave_type_name": lt.name,
+                "description": lt.description,
+                "annual_quota": lt.annual_quota,
+                "yearly_quota": float(lt.annual_quota),
+                "used_days": used_days,
+                "consumed_days": used_days,
+                "pending_days": pending_days,
+                "remaining_days": remaining_days,
+                "accrued_so_far": None,
+                "available_days": float(remaining_days),
+                "is_accrual": False,
+                "is_primary": is_primary,
+                "combined_leave_types": [],
+            })
 
+    balances.sort(key=lambda b: (BALANCE_SORT_ORDER.get((b["leave_type_name"] or "").strip().lower(), 99), b["leave_type_name"]))
     return balances
 
 
@@ -128,21 +289,46 @@ def apply_leave(session: Session, employee_id: int, data: LeaveApplyRequest) -> 
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or inactive leave type")
 
     requested_days = (data.end_date - data.start_date).days + 1
-    approved_leaves = session.exec(
-        select(LeaveRequest).where(
-            LeaveRequest.employee_id == employee_id,
-            LeaveRequest.leave_type_id == data.leave_type_id,
-            LeaveRequest.status == "approved",
-        )
-    ).all()
-    used_days = sum((l.end_date - l.start_date).days + 1 for l in approved_leaves)
-    remaining_days = max(0, leave_type.annual_quota - used_days)
+    lt_key = (leave_type.name or "").strip().lower()
+    if lt_key not in SEPARATE_LEAVE_KEYS:
+        all_types = get_active_leave_types(session)
+        pool_type_ids = [
+            t.id for t in all_types
+            if t.id is not None and (t.name or "").strip().lower() not in SEPARATE_LEAVE_KEYS
+        ]
+        annual_lt = next((t for t in all_types if (t.name or "").strip().lower() == "annual leave"), None)
+        pool_quota = float(annual_lt.annual_quota if annual_lt else ANNUAL_POOL_QUOTA)
+        approved_leaves = session.exec(
+            select(LeaveRequest).where(
+                LeaveRequest.employee_id == employee_id,
+                LeaveRequest.leave_type_id.in_(pool_type_ids) if pool_type_ids else True,
+                LeaveRequest.status == "approved",
+            )
+        ).all()
+        today_ist = datetime.now(IST).date()
+        curr_used = sum((l.end_date - l.start_date).days + 1 for l in approved_leaves if l.start_date.year >= today_ist.year)
+        remaining_days = max(0.0, round(pool_quota - curr_used, 2))
+        if requested_days > remaining_days:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Insufficient combined Annual Leave balance. You requested {requested_days} day(s), but only have {remaining_days} day(s) remaining out of {int(pool_quota)} annual days.",
+            )
+    else:
+        approved_leaves = session.exec(
+            select(LeaveRequest).where(
+                LeaveRequest.employee_id == employee_id,
+                LeaveRequest.leave_type_id == data.leave_type_id,
+                LeaveRequest.status == "approved",
+            )
+        ).all()
+        used_days = sum((l.end_date - l.start_date).days + 1 for l in approved_leaves)
+        remaining_days = max(0, leave_type.annual_quota - used_days)
 
-    if requested_days > remaining_days:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Insufficient leave balance. You requested {requested_days} day(s), but only have {remaining_days} day(s) remaining for {leave_type.name}.",
-        )
+        if requested_days > remaining_days:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Insufficient leave balance. You requested {requested_days} day(s), but only have {remaining_days} day(s) remaining for {leave_type.name}.",
+            )
 
     overlap_query = select(LeaveRequest).where(
         LeaveRequest.employee_id == employee_id,

@@ -502,8 +502,48 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         st_lt, leave_types = _req(base_url, "GET", "/leaves/types", headers=h_emp1)
         assert st_lt == 200
         lt_names = {t["name"] for t in leave_types}
-        assert {"Casual Leave", "Sick Leave", "Earned / Privilege Leave", "On Duty (Client / Field Work)", "Compensatory Off"}.issubset(lt_names)
+        assert {"Annual Leave", "Casual Leave", "Sick Leave", "Earned / Privilege Leave", "Unpaid Leave", "Maternity Leave", "On Duty (Client / Field Work)", "Compensatory Off"}.issubset(lt_names)
         assert "Paid Time Off" not in lt_names
+
+        # Combined Annual Leave (12 days/year from Jan to Dec accrued from joining date across Casual/Sick/Earned, excluding Maternity & Unpaid)
+        _req(
+            base_url,
+            "PUT",
+            f"/employees/{emp1['emp_id']}",
+            body={"joining_date": f"{date.today().year - 1}-01-01"},
+            headers=h_adm,
+        )
+        st_bal, bal_list = _req(base_url, "GET", "/leaves/balances", headers=h_emp1)
+        assert st_bal == 200 and [b["leave_type_name"] for b in bal_list] == ["Annual Leave", "Unpaid Leave", "Maternity Leave"], bal_list
+        ann_bal = bal_list[0]
+        unp_bal = bal_list[1]
+        mat_bal = bal_list[2]
+        assert ann_bal["annual_quota"] == 12.0 and "carry_forward" not in ann_bal and ann_bal["is_accrual"] is True and ann_bal["is_primary"] is True, ann_bal
+        assert ann_bal["available_days"] == round(max(0.0, ann_bal["accrued_so_far"] - ann_bal["consumed_days"]), 2), ann_bal
+        assert unp_bal["annual_quota"] == 10 and unp_bal["is_accrual"] is False and unp_bal["is_primary"] is True, unp_bal
+        assert mat_bal["is_primary"] is False and "Casual Leave" in ann_bal["combined_leave_types"] and "Sick Leave" in ann_bal["combined_leave_types"], (ann_bal, mat_bal)
+        avail_before = ann_bal["available_days"]
+        consumed_before = ann_bal["consumed_days"]
+
+        sick_lt = next(t for t in leave_types if t["name"] == "Sick Leave")
+        d_sick = (date(2028, 10, 1) + timedelta(days=random.randint(1, 20))).isoformat()
+        st_sk, sk_lv = _req(base_url, "POST", "/leaves/apply", body={"leave_type_id": sick_lt["id"], "start_date": d_sick, "end_date": d_sick, "reason": "Fever rest"}, headers=h_emp1)
+        assert st_sk == 201
+        assert _req(base_url, "POST", f"/leaves/{sk_lv['id']}/review", body={"action": "approved"}, headers=h_mgr1)[1]["decision"] == "approved"
+        assert _req(base_url, "POST", f"/leaves/{sk_lv['id']}/review", body={"action": "approved"}, headers=h_hr)[1]["decision"] == "approved"
+
+        _, bal_after = _req(base_url, "GET", "/leaves/balances", headers=h_emp1)
+        ann_after = bal_after[0]
+        assert ann_after["consumed_days"] == consumed_before + 1, ann_after
+        assert ann_after["available_days"] == round(max(0.0, avail_before - 1.0), 2), (avail_before, ann_after)
+        assert bal_after[2]["consumed_days"] == 0
+        _req(
+            base_url,
+            "PUT",
+            f"/employees/{emp1['emp_id']}",
+            body={"joining_date": date.today().isoformat()},
+            headers=h_adm,
+        )
 
         # Update and verify employee personal details on Home summary
         st_pd, pd_res = _req(
@@ -755,6 +795,11 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert tts_mgr1["on_time_count"] == len(tts_mgr1["employees_on_time"])
         assert tts_mgr1["late_arrivals_count"] == len(tts_mgr1["late_arrivals"])
         assert tts_mgr1["not_in_yet_count"] == len(tts_mgr1["not_in_yet"])
+        _, mgr1_emp_cards = _req(base_url, "GET", "/employees/?scope=auto", headers=h_mgr1)
+        card_emp1 = next(e for e in mgr1_emp_cards if e["id"] == emp1["emp_id"])
+        card_mgr1 = next(e for e in mgr1_emp_cards if e["id"] == mgr1["emp_id"])
+        assert card_emp1["is_clocked_in_today"] is True and card_emp1["today_status"] == "In", card_emp1
+        assert card_mgr1["is_clocked_in_today"] is False and card_mgr1["today_status"] == "Not in yet", card_mgr1
         print("[PASS] Attendance clock-in late_seconds & team today summary (On Time / Late Arrivals / Not in yet) verified")
 
         # Auto-daily Attendance Log & Calendar (Week Off, Holiday, Absent/Present) + 9:30-18:30
@@ -1094,6 +1139,16 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Add Profile Photo (Optional)" not in html
         assert "Search employees by name..." in html
         assert "Leave & On-Duty Balances" not in html
+        leaves_page_src = src_map["pages/LeavesPage.jsx"]
+        assert "Leave Balances" in leaves_page_src
+        assert "/leaves/balances" in leaves_page_src
+        assert "View details" in leaves_page_src
+        assert "ACCRUED SO FAR" in leaves_page_src
+        assert "ANNUAL QUOTA" in leaves_page_src
+        assert "CARRY FORWARD" not in leaves_page_src
+        assert "Other Leave Types Available :" in leaves_page_src
+        assert leaves_page_src.index("Leave History") < leaves_page_src.index("Leave Balances")
+        assert "<svg" in leaves_page_src
         assert "+ Apply Leave" in html
         assert "+ Apply Leave / On Duty" not in html
         assert "annual_quota} days" not in html
@@ -1257,6 +1312,11 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Late Arrivals today" in html
         assert "Not in yet today" in html
         assert "/attendance/team-today-summary" in html
+        team_page_src = src_map["pages/TeamPage.jsx"]
+        team_card_block = team_page_src.split("groupedTeams.map")[1].split("groupedTeams")[0] if "groupedTeams.map" in team_page_src else team_page_src
+        assert "{isInToday ? 'In' : 'Not in yet'}" in team_card_block
+        assert "{emp.leadership_title || emp.role}" not in team_card_block
+        assert "flex items-start justify-between" in team_card_block and "flex-shrink-0" in team_card_block
         assert "View Employees" in html
         assert "My profile" in html
         assert "Display mode" in html

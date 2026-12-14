@@ -233,6 +233,11 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
     ? departments.map(d => [String(d.id), d.name])
     : Array.from(new Map(mgrSource.filter(e => e.department_id && e.department_name).map(e => [String(e.department_id), e.department_name])).entries());
 
+  const clockedInIdSet = new Set([
+    ...(todaySummary?.employees_on_time || []).map(p => p.id),
+    ...(todaySummary?.late_arrivals || []).map(p => p.id),
+  ]);
+
   const groupedTeams = Object.entries(
     employees.reduce((acc, emp) => {
       const key = emp.department_name || 'Unassigned Department';
@@ -372,25 +377,36 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {groupMembers.map(emp => (
+                {groupMembers.map(emp => {
+                  const isInToday = Boolean(emp.is_clocked_in_today || emp.today_status === 'In' || clockedInIdSet.has(emp.id));
+                  return (
                   <div key={emp.id} className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm hover:shadow-md transition">
-                    <div className="flex items-start gap-3.5">
-                      <Avatar name={`${emp.firstname} ${emp.lastname}`} src={emp.profile_pic} sizeClass="w-11 h-11 text-sm" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-sm text-slate-900 truncate">{emp.firstname} {emp.lastname}</span>
-                          <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-slate-100 text-slate-700">{emp.leadership_title || emp.role}</span>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                        <Avatar name={`${emp.firstname} ${emp.lastname}`} src={emp.profile_pic} sizeClass="w-11 h-11 text-sm" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-sm text-slate-900 truncate">{emp.firstname} {emp.lastname}</div>
+                          <div className="text-xs text-indigo-600 font-medium mt-0.5">{emp.designation_title || 'Unassigned Designation'}</div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {emp.department_name || 'Unassigned Dept'} · {emp.employee_code}
+                          </div>
+                          {emp.must_change_password && (
+                            <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-700 ring-1 ring-amber-200">
+                              One-Time Password Pending
+                            </span>
+                          )}
                         </div>
-                        <div className="text-xs text-indigo-600 font-medium mt-0.5">{emp.designation_title || 'Unassigned Designation'}</div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
-                          {emp.department_name || 'Unassigned Dept'} · {emp.employee_code}
-                        </div>
-                        {emp.must_change_password && (
-                          <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-700 ring-1 ring-amber-200">
-                            One-Time Password Pending
-                          </span>
-                        )}
                       </div>
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[10px] px-2.5 py-0.5 rounded-full font-semibold flex-shrink-0 ${
+                          isInToday
+                            ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                            : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
+                        }`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${isInToday ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                        <span>{isInToday ? 'In' : 'Not in yet'}</span>
+                      </span>
                     </div>
                     <div className="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-600 space-y-1.5">
                       <div className="flex justify-between items-center gap-2">
@@ -463,7 +479,8 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                       )}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           ))}

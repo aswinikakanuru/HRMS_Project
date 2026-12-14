@@ -1,10 +1,12 @@
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import HTTPException, status
 from sqlmodel import Session, select
 
 from config import UPLOAD_DIR
+from models.attendance import Attendance
 from models.department import Department
 from models.designation import Designation
 from models.document import EmployeeDocument
@@ -59,6 +61,23 @@ WORK_MODE_MAP = {
 }
 
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _get_clocked_in_today_ids(session: Session, emp_ids: list[int]) -> set[int]:
+    if not emp_ids:
+        return set()
+    today_ist = datetime.now(IST).date()
+    rows = session.exec(
+        select(Attendance.employee_id).where(
+            Attendance.employee_id.in_(emp_ids),
+            Attendance.attendance_date == today_ist,
+            Attendance.check_in.is_not(None),
+        )
+    ).all()
+    return set(rows)
+
+
 def normalize_work_mode(raw: Optional[str]) -> str:
     if not raw or not str(raw).strip():
         return "On-site"
@@ -71,13 +90,16 @@ def normalize_work_mode(raw: Optional[str]) -> str:
     return WORK_MODE_MAP[key]
 
 
-def format_employee(session: Session, emp: Employee) -> EmployeeResponse:
+def format_employee(session: Session, emp: Employee, clocked_in_ids: Optional[set[int]] = None) -> EmployeeResponse:
     dept = session.get(Department, emp.department_id) if emp.department_id else None
     desig = session.get(Designation, emp.designation_id) if emp.designation_id else None
     mgr = session.get(Employee, emp.manager_id) if emp.manager_id else None
     hr_emp = session.get(Employee, emp.hr_id) if emp.hr_id else None
     shift = session.get(Shift, emp.shift_id) if emp.shift_id else None
     user = session.get(User, emp.user_id) if emp.user_id else None
+    if clocked_in_ids is None:
+        clocked_in_ids = _get_clocked_in_today_ids(session, [emp.id])
+    is_in_today = emp.id in clocked_in_ids
 
     return EmployeeResponse(
         id=emp.id,
@@ -117,6 +139,8 @@ def format_employee(session: Session, emp: Employee) -> EmployeeResponse:
         must_change_password=bool(user.must_change_password) if user else False,
         profile_pic=emp.profile_pic,
         employee_status=emp.employee_status,
+        is_clocked_in_today=is_in_today,
+        today_status="In" if is_in_today else "Not in yet",
     )
 
 
@@ -262,7 +286,8 @@ def get_scoped_employees(
         query = query.where(Employee.manager_id == manager_id)
 
     emps = session.exec(query.order_by(Employee.firstname, Employee.lastname)).all()
-    formatted = [format_employee(session, e) for e in emps]
+    clocked_in_ids = _get_clocked_in_today_ids(session, [e.id for e in emps])
+    formatted = [format_employee(session, e, clocked_in_ids=clocked_in_ids) for e in emps]
 
     if project and project.strip():
         proj_term = project.strip().lower()
@@ -293,7 +318,8 @@ def get_scoped_employees(
 
 def get_all_employees(session: Session) -> list[EmployeeResponse]:
     emps = session.exec(select(Employee)).all()
-    return [format_employee(session, e) for e in emps]
+    clocked_in_ids = _get_clocked_in_today_ids(session, [e.id for e in emps])
+    return [format_employee(session, e, clocked_in_ids=clocked_in_ids) for e in emps]
 
 
 def get_employee_by_id(session: Session, employee_id: int) -> EmployeeResponse:

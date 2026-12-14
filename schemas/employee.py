@@ -174,6 +174,8 @@ class EmployeeResponse(BaseModel):
     must_change_password: bool = False
     profile_pic: Optional[str] = None
     employee_status: str
+    is_clocked_in_today: bool = False
+    today_status: str = "Not in yet"
 
     model_config = ConfigDict(from_attributes=True)
 
