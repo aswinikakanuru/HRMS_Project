@@ -1,6 +1,6 @@
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from fastapi import HTTPException, status
 from sqlmodel import Session, select
@@ -139,6 +139,8 @@ def format_employee(session: Session, emp: Employee, clocked_in_ids: Optional[se
         must_change_password=bool(user.must_change_password) if user else False,
         profile_pic=emp.profile_pic,
         employee_status=emp.employee_status,
+        is_notice_period=bool(getattr(emp, "is_notice_period", False)),
+        notice_start_date=getattr(emp, "notice_start_date", None),
         is_clocked_in_today=is_in_today,
         today_status="In" if is_in_today else "Not in yet",
     )
@@ -337,7 +339,7 @@ def get_employee_by_user_id(session: Session, user_id: int) -> Employee:
 
 
 ALLOWED_ROLES = {"Employee", "Manager", "HR", "Admin", "Leadership"}
-HR_ASSIGNMENT_FIELDS = {"role", "leadership_title", "department_id", "designation_id", "manager_id", "hr_id"}
+HR_ASSIGNMENT_FIELDS = {"role", "leadership_title", "department_id", "designation_id", "manager_id", "hr_id", "is_notice_period", "notice_start_date"}
 
 
 def assign_employee_by_hr(session: Session, employee_id: int, assign_data: EmployeeHRAssignment) -> EmployeeResponse:
@@ -423,6 +425,18 @@ def assign_employee_by_hr(session: Session, employee_id: int, assign_data: Emplo
 
     if "project_name" in fields_set:
         emp.project_name = assign_data.project_name.strip() if assign_data.project_name else None
+
+    if "is_notice_period" in fields_set and assign_data.is_notice_period is not None:
+        emp.is_notice_period = bool(assign_data.is_notice_period)
+        if emp.is_notice_period:
+            if "notice_start_date" in fields_set and assign_data.notice_start_date is not None:
+                emp.notice_start_date = assign_data.notice_start_date
+            elif emp.notice_start_date is None:
+                emp.notice_start_date = date.today()
+        else:
+            emp.notice_start_date = None
+    elif "notice_start_date" in fields_set:
+        emp.notice_start_date = assign_data.notice_start_date
 
     session.add(emp)
     session.commit()

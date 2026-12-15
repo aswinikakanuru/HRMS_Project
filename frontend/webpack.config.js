@@ -19,6 +19,7 @@ const proxyPaths = [
   '/designations',
   '/shifts',
   '/static',
+  '/api',
 ];
 
 module.exports = (env, argv) => {

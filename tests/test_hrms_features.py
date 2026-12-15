@@ -505,7 +505,7 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert {"Annual Leave", "Casual Leave", "Sick Leave", "Earned / Privilege Leave", "Unpaid Leave", "Maternity Leave", "On Duty (Client / Field Work)", "Compensatory Off"}.issubset(lt_names)
         assert "Paid Time Off" not in lt_names
 
-        # Combined Annual Leave (12 days/year from Jan to Dec accrued from joining date across Casual/Sick/Earned, excluding Maternity & Unpaid)
+        # Combined Annual Leave (Role/status/designation-based from Jan to Dec: Employee 15d, Manager 18d, Intern 10d, Notice Period 5d across 3 months; month-to-month carry-forward only)
         _req(
             base_url,
             "PUT",
@@ -518,12 +518,50 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         ann_bal = bal_list[0]
         unp_bal = bal_list[1]
         mat_bal = bal_list[2]
-        assert ann_bal["annual_quota"] == 12.0 and "carry_forward" not in ann_bal and ann_bal["is_accrual"] is True and ann_bal["is_primary"] is True, ann_bal
+        assert ann_bal["annual_quota"] == 15.0 and "carry_forward" not in ann_bal and ann_bal["is_accrual"] is True and ann_bal["is_primary"] is True, ann_bal
+        assert "Employee" in (ann_bal.get("policy_label") or ""), ann_bal
         assert ann_bal["available_days"] == round(max(0.0, ann_bal["accrued_so_far"] - ann_bal["consumed_days"]), 2), ann_bal
         assert unp_bal["annual_quota"] == 10 and unp_bal["is_accrual"] is False and unp_bal["is_primary"] is True, unp_bal
         assert mat_bal["is_primary"] is False and "Casual Leave" in ann_bal["combined_leave_types"] and "Sick Leave" in ann_bal["combined_leave_types"], (ann_bal, mat_bal)
         avail_before = ann_bal["available_days"]
         consumed_before = ann_bal["consumed_days"]
+
+        # Verify Manager policy (18 days/year)
+        mgr1_cur = _req(base_url, "GET", f"/employees/{mgr1['emp_id']}", headers=h_adm)[1]
+        orig_mgr_join = mgr1_cur.get("joining_date")
+        _req(base_url, "PUT", f"/employees/{mgr1['emp_id']}", body={"joining_date": f"{date.today().year - 1}-01-01"}, headers=h_adm)
+        _, mgr_bal_list = _req(base_url, "GET", "/leaves/balances", headers=h_mgr1)
+        assert mgr_bal_list[0]["annual_quota"] == 18.0 and "Manager" in (mgr_bal_list[0].get("policy_label") or ""), mgr_bal_list[0]
+        if orig_mgr_join:
+            _req(base_url, "PUT", f"/employees/{mgr1['emp_id']}", body={"joining_date": orig_mgr_join}, headers=h_adm)
+
+        # Verify Intern policy (10 days/year) & Notice Period policy (5 days across 3 months), then restore emp1
+        emp1_cur = _req(base_url, "GET", f"/employees/{emp1['emp_id']}", headers=h_adm)[1]
+        orig_emp1_desig = emp1_cur.get("designation_id")
+        _, all_desigs = _req(base_url, "GET", "/designations/", headers=h_adm)
+        intern_desig = next((d for d in all_desigs if "intern" in d["title"].lower()), None)
+        assert intern_desig is not None, all_desigs
+        assert _req(base_url, "PATCH", f"/employees/{emp1['emp_id']}/assign", body={"designation_id": intern_desig["id"]}, headers=h_hr)[0] == 200
+        _, int_bal_list = _req(base_url, "GET", "/leaves/balances", headers=h_emp1)
+        assert int_bal_list[0]["annual_quota"] == 10.0 and "Intern" in (int_bal_list[0].get("policy_label") or ""), int_bal_list[0]
+
+        assert _req(
+            base_url,
+            "PATCH",
+            f"/employees/{emp1['emp_id']}/assign",
+            body={"is_notice_period": True, "notice_start_date": date.today().isoformat()},
+            headers=h_hr,
+        )[0] == 200
+        _, np_bal_list = _req(base_url, "GET", "/leaves/balances", headers=h_emp1)
+        assert np_bal_list[0]["annual_quota"] == 5.0 and np_bal_list[0]["is_accrual"] is False and "Notice Period" in (np_bal_list[0].get("policy_label") or ""), np_bal_list[0]
+
+        _req(
+            base_url,
+            "PATCH",
+            f"/employees/{emp1['emp_id']}/assign",
+            body={"designation_id": orig_emp1_desig, "is_notice_period": False},
+            headers=h_hr,
+        )
 
         sick_lt = next(t for t in leave_types if t["name"] == "Sick Leave")
         d_sick = (date(2028, 10, 1) + timedelta(days=random.randint(1, 20))).isoformat()
@@ -1149,6 +1187,9 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Other Leave Types Available :" in leaves_page_src
         assert leaves_page_src.index("Leave History") < leaves_page_src.index("Leave Balances")
         assert "<svg" in leaves_page_src
+        assert "policy_label" in leaves_page_src
+        assert "LETITBEX AI Solutions" in src_map["layouts/PortalLayout.jsx"]
+        assert "is_notice_period" in src_map["pages/TeamPage.jsx"]
         assert "+ Apply Leave" in html
         assert "+ Apply Leave / On Duty" not in html
         assert "annual_quota} days" not in html

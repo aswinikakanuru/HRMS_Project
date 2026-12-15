@@ -5,6 +5,7 @@ from fastapi import HTTPException, status
 from sqlmodel import Session, select
 
 from models.department import Department
+from models.designation import Designation
 from models.employee import Employee
 from models.leave_approval import LeaveApproval
 from models.leave_request import LeaveRequest
@@ -52,7 +53,12 @@ def get_active_leave_types(session: Session) -> list[LeaveType]:
     return unique_types
 
 
-ANNUAL_POOL_QUOTA = 12.0
+ANNUAL_POOL_QUOTA = 15.0
+MANAGER_POOL_QUOTA = 18.0
+EMPLOYEE_POOL_QUOTA = 15.0
+INTERN_POOL_QUOTA = 10.0
+NOTICE_PERIOD_QUOTA = 5.0
+NOTICE_PERIOD_MONTHS = 3
 SEPARATE_LEAVE_KEYS = {
     "unpaid leave",
     "maternity leave",
@@ -76,6 +82,59 @@ BALANCE_SORT_ORDER = {
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
+def _resolve_annual_policy(session: Session, emp: Optional[Employee]) -> dict:
+    """
+    Determine yearly Annual Leave quota based on Notice Period, Intern designation, Manager/Leadership role, or Employee role:
+    - Notice Period: 5 days across 3 months
+    - Intern: 10 days/year
+    - Manager / Leadership: 18 days/year
+    - Employee / HR / Admin: 15 days/year
+    """
+    if not emp:
+        return {
+            "quota": EMPLOYEE_POOL_QUOTA,
+            "is_notice_period": False,
+            "notice_start_date": None,
+            "policy_label": "Employee (15 Days/Year)",
+        }
+
+    emp_status = (getattr(emp, "employee_status", None) or "active").strip().lower()
+    if getattr(emp, "is_notice_period", False) or emp_status in {"notice", "notice_period", "on notice"}:
+        return {
+            "quota": NOTICE_PERIOD_QUOTA,
+            "is_notice_period": True,
+            "notice_start_date": getattr(emp, "notice_start_date", None),
+            "policy_label": f"Notice Period ({NOTICE_PERIOD_MONTHS} Months · 5 Days)",
+        }
+
+    desig = session.get(Designation, emp.designation_id) if emp.designation_id else None
+    desig_title = (desig.title or "").strip().lower() if desig else ""
+    if "intern" in desig_title or emp_status == "intern":
+        return {
+            "quota": INTERN_POOL_QUOTA,
+            "is_notice_period": False,
+            "notice_start_date": None,
+            "policy_label": "Intern (10 Days/Year)",
+        }
+
+    user = get_employee_user(session, emp)
+    role = user.role if user else "Employee"
+    if role in {"Manager", "Leadership"}:
+        return {
+            "quota": MANAGER_POOL_QUOTA,
+            "is_notice_period": False,
+            "notice_start_date": None,
+            "policy_label": f"{role} (18 Days/Year)",
+        }
+
+    return {
+        "quota": EMPLOYEE_POOL_QUOTA,
+        "is_notice_period": False,
+        "notice_start_date": None,
+        "policy_label": f"{role} (15 Days/Year)",
+    }
+
+
 def _year_quota_for_employee(annual_quota: float, joining_date: Optional[date], year: int) -> float:
     if annual_quota <= 0:
         return 0.0
@@ -91,26 +150,51 @@ def _year_quota_for_employee(annual_quota: float, joining_date: Optional[date], 
 
 
 def _compute_annual_pool_stats(
-    annual_quota: float,
+    policy: dict,
     joining_date: Optional[date],
     today: date,
     approved_leaves: Optional[list[LeaveRequest]] = None,
 ) -> dict:
     """
-    Calculate annual pool stats (12 days/year from Jan to Dec) with month-to-month
-    accrual carry-forward within the current calendar year only (no year-to-year carry-forward).
+    Calculate annual pool stats with month-to-month accrual carry-forward within
+    the current calendar year only (no carry-forward to next year).
+    Notice Period employees get a fixed 5-day allowance across their 3-month notice period.
     """
-    if annual_quota <= 0:
+    approved_leaves = approved_leaves or []
+    base_quota = float(policy["quota"])
+
+    if policy.get("is_notice_period"):
+        notice_start = policy.get("notice_start_date")
+        notice_consumed = sum(
+            (l.end_date - l.start_date).days + 1
+            for l in approved_leaves
+            if (l.start_date >= notice_start if notice_start else l.start_date.year >= today.year)
+        )
+        avail = round(max(0.0, base_quota - notice_consumed), 2)
+        return {
+            "accrued_so_far": None,
+            "annual_quota": base_quota,
+            "yearly_quota": base_quota,
+            "consumed_days": notice_consumed,
+            "available_days": avail,
+            "remaining_days": avail,
+            "is_accrual": False,
+            "policy_label": policy["policy_label"],
+        }
+
+    if base_quota <= 0:
         return {
             "accrued_so_far": 0.0,
             "annual_quota": 0.0,
+            "yearly_quota": 0.0,
             "consumed_days": 0,
             "available_days": 0.0,
             "remaining_days": 0.0,
+            "is_accrual": True,
+            "policy_label": policy["policy_label"],
         }
 
-    approved_leaves = approved_leaves or []
-    curr_quota = _year_quota_for_employee(annual_quota, joining_date, today.year)
+    curr_quota = _year_quota_for_employee(base_quota, joining_date, today.year)
     year_start = date(today.year, 1, 1)
     effective_start = max(year_start, joining_date) if joining_date else year_start
     days_in_year = 366 if calendar.isleap(today.year) else 365
@@ -118,9 +202,8 @@ def _compute_annual_pool_stats(
     if effective_start > today:
         curr_accrued = 0.0
     else:
-        # Unused leaves from earlier months carry forward automatically month-to-month within the year
         elapsed_days = (today - effective_start).days + 1
-        curr_accrued = min(curr_quota, max(0.0, round((elapsed_days / days_in_year) * float(annual_quota), 2)))
+        curr_accrued = min(curr_quota, max(0.0, round((elapsed_days / days_in_year) * float(base_quota), 2)))
 
     curr_consumed = sum(
         (l.end_date - l.start_date).days + 1
@@ -133,9 +216,12 @@ def _compute_annual_pool_stats(
     return {
         "accrued_so_far": curr_accrued,
         "annual_quota": curr_quota,
+        "yearly_quota": base_quota,
         "consumed_days": curr_consumed,
         "available_days": available_days,
         "remaining_days": remaining_days,
+        "is_accrual": True,
+        "policy_label": policy["policy_label"],
     }
 
 
@@ -186,22 +272,23 @@ def get_leave_balances(session: Session, employee_id: int) -> list[dict]:
             continue
 
         if key == "annual leave":
-            base_quota = float(lt.annual_quota or ANNUAL_POOL_QUOTA)
-            stats = _compute_annual_pool_stats(base_quota, joining_date, today_ist, pool_approved)
+            policy = _resolve_annual_policy(session, emp)
+            stats = _compute_annual_pool_stats(policy, joining_date, today_ist, pool_approved)
             balances.append({
                 "leave_type_id": lt.id,
                 "leave_type": lt.name,
                 "leave_type_name": lt.name,
                 "description": lt.description,
+                "policy_label": stats["policy_label"],
                 "annual_quota": stats["annual_quota"],
-                "yearly_quota": base_quota,
+                "yearly_quota": stats["yearly_quota"],
                 "used_days": stats["consumed_days"],
                 "consumed_days": stats["consumed_days"],
                 "pending_days": pool_pending_days,
                 "remaining_days": stats["remaining_days"],
                 "accrued_so_far": stats["accrued_so_far"],
                 "available_days": stats["available_days"],
-                "is_accrual": True,
+                "is_accrual": stats["is_accrual"],
                 "is_primary": True,
                 "combined_leave_types": combined_type_names,
             })
@@ -296,8 +383,9 @@ def apply_leave(session: Session, employee_id: int, data: LeaveApplyRequest) -> 
             t.id for t in all_types
             if t.id is not None and (t.name or "").strip().lower() not in SEPARATE_LEAVE_KEYS
         ]
-        annual_lt = next((t for t in all_types if (t.name or "").strip().lower() == "annual leave"), None)
-        pool_quota = float(annual_lt.annual_quota if annual_lt else ANNUAL_POOL_QUOTA)
+        emp_row = session.get(Employee, employee_id)
+        policy = _resolve_annual_policy(session, emp_row)
+        pool_quota = float(policy["quota"])
         approved_leaves = session.exec(
             select(LeaveRequest).where(
                 LeaveRequest.employee_id == employee_id,
@@ -306,12 +394,16 @@ def apply_leave(session: Session, employee_id: int, data: LeaveApplyRequest) -> 
             )
         ).all()
         today_ist = datetime.now(IST).date()
-        curr_used = sum((l.end_date - l.start_date).days + 1 for l in approved_leaves if l.start_date.year >= today_ist.year)
+        if policy.get("is_notice_period") and policy.get("notice_start_date"):
+            notice_start = policy["notice_start_date"]
+            curr_used = sum((l.end_date - l.start_date).days + 1 for l in approved_leaves if l.start_date >= notice_start)
+        else:
+            curr_used = sum((l.end_date - l.start_date).days + 1 for l in approved_leaves if l.start_date.year >= today_ist.year)
         remaining_days = max(0.0, round(pool_quota - curr_used, 2))
         if requested_days > remaining_days:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Insufficient combined Annual Leave balance. You requested {requested_days} day(s), but only have {remaining_days} day(s) remaining out of {int(pool_quota)} annual days.",
+                detail=f"Insufficient {policy['policy_label']} balance. You requested {requested_days} day(s), but only have {remaining_days} day(s) remaining.",
             )
     else:
         approved_leaves = session.exec(

@@ -15,6 +15,7 @@ import OrganizationPage from './pages/OrganizationPage';
 import EngagePage from './pages/EngagePage';
 import InboxPage from './pages/InboxPage';
 import PerformancePage from './pages/PerformancePage';
+import FinancesPage from './pages/FinancesPage';
 
 function ToastBanner({ toast }) {
   if (!toast) return null;
@@ -251,6 +252,7 @@ export default function App() {
           <Route path="engage" element={<EngagePage user={user} employee={employee} showToast={showToast} />} />
           <Route path="notifications" element={<InboxPage onUpdate={fetchNotificationCount} onSetUnreadCount={setUnreadNotifsCount} showToast={showToast} />} />
           <Route path="performance" element={<PerformancePage user={user} employee={employee} isApprover={isApprover} showToast={showToast} />} />
+          <Route path="finances/*" element={<FinancesPage />} />
           <Route path="*" element={<Navigate to="/home" replace />} />
         </Route>
       </Routes>

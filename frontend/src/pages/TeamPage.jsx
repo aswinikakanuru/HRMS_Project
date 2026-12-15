@@ -57,6 +57,8 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
   const [assignMgrId, setAssignMgrId] = useState('');
   const [assignHrId, setAssignHrId] = useState('');
   const [assignProjectName, setAssignProjectName] = useState('');
+  const [assignNoticePeriod, setAssignNoticePeriod] = useState(false);
+  const [assignNoticeStartDate, setAssignNoticeStartDate] = useState('');
 
   const isGlobal = user && (['Admin', 'HR'].includes(user.role) || (user.role === 'Leadership' && (user.leadership_title || '').toLowerCase().includes('ceo')));
 
@@ -169,6 +171,8 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
     setAssignMgrId(emp.manager_id ? String(emp.manager_id) : '');
     setAssignHrId(emp.hr_id ? String(emp.hr_id) : '');
     setAssignProjectName(emp.project_name || '');
+    setAssignNoticePeriod(Boolean(emp.is_notice_period));
+    setAssignNoticeStartDate(emp.notice_start_date || new Date().toISOString().slice(0, 10));
   };
 
   const handleAssignDeptChange = (newDeptId) => {
@@ -194,6 +198,8 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
         manager_id: assignMgrId ? parseInt(assignMgrId, 10) : null,
         hr_id: assignRole === 'HR' ? null : (assignHrId ? parseInt(assignHrId, 10) : null),
         project_name: assignProjectName.trim() || null,
+        is_notice_period: assignNoticePeriod,
+        notice_start_date: assignNoticePeriod && assignNoticeStartDate ? assignNoticeStartDate : null,
       });
       showToast(`Assigned role, designation, manager & HR for ${assignEmp.firstname} ${assignEmp.lastname}`);
       setAssignEmp(null);
@@ -393,6 +399,11 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                           {emp.must_change_password && (
                             <span className="inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-50 text-amber-700 ring-1 ring-amber-200">
                               One-Time Password Pending
+                            </span>
+                          )}
+                          {emp.is_notice_period && (
+                            <span className="inline-block mt-1 ml-1 text-[10px] px-2 py-0.5 rounded-full font-semibold bg-rose-50 text-rose-700 ring-1 ring-rose-200">
+                              Notice Period
                             </span>
                           )}
                         </div>
@@ -740,6 +751,28 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
               <div>
                 <label className="font-semibold block mb-1">Project</label>
                 <input type="text" placeholder="e.g. HRMS Portal, AI Platform" value={assignProjectName} onChange={e => setAssignProjectName(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50" />
+              </div>
+              <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+                <label className="flex items-center gap-2.5 cursor-pointer font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={assignNoticePeriod}
+                    onChange={e => setAssignNoticePeriod(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>Notice Period (3 Months · 5 Days Leave Quota)</span>
+                </label>
+                {assignNoticePeriod && (
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-500 block mb-1">Notice Period Start Date</label>
+                    <input
+                      type="date"
+                      value={assignNoticeStartDate}
+                      onChange={e => setAssignNoticeStartDate(e.target.value)}
+                      className="w-full p-2 border border-slate-200 rounded-lg bg-white"
+                    />
+                  </div>
+                )}
               </div>
               <div className="flex justify-end gap-2 pt-3">
                 <button type="button" onClick={() => setAssignEmp(null)} className="px-4 py-2 text-slate-600 font-semibold">Cancel</button>

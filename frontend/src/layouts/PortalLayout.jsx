@@ -38,6 +38,7 @@ export default function PortalLayout({
     { path: '/engage', label: 'Engage', icon: 'M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z' },
     { path: '/notifications', label: 'Inbox', badge: unreadNotifsCount, icon: 'M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9' },
     { path: '/performance', label: 'Performance', icon: 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6' },
+    { path: '/finances', label: 'My Finances', icon: 'M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
   ];
 
   const roleBadge = user?.leadership_title ? `${user.role} · ${user.leadership_title}` : user?.role;
@@ -98,10 +99,14 @@ export default function PortalLayout({
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
         <header className="h-16 bg-white border-b border-slate-200/80 px-4 sm:px-8 flex items-center justify-between sticky top-0 z-20">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <button onClick={() => setMobileNavOpen(true)} className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100">☰</button>
-            <div>
-              <h1 className="text-sm font-bold text-slate-900">{currentPageTitle}</h1>
+            <span className="inline-flex items-center px-3 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 text-indigo-800 text-xs font-extrabold tracking-wide whitespace-nowrap">
+              LETITBEX AI Solutions
+            </span>
+            <div className="h-5 w-px bg-slate-200 hidden sm:block" />
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold text-slate-900 truncate">{currentPageTitle}</h1>
             </div>
           </div>
 

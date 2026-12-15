@@ -68,24 +68,29 @@ app.include_router(helpdesk_router)
 app.include_router(engage_router)
 app.include_router(performance_router)
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+FRONTEND_DIST_DIR = os.path.join(FRONTEND_DIR, "dist")
+FRONTEND_ASSETS_DIR = os.path.join(FRONTEND_DIST_DIR, "assets")
+
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 app.mount("/static/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 
-if os.path.exists("frontend/dist/assets"):
-    app.mount("/assets", StaticFiles(directory="frontend/dist/assets"), name="assets")
+if os.path.exists(FRONTEND_ASSETS_DIR):
+    app.mount("/assets", StaticFiles(directory=FRONTEND_ASSETS_DIR), name="assets")
 
-if os.path.exists("frontend"):
-    app.mount("/static", StaticFiles(directory="frontend"), name="static")
+if os.path.exists(FRONTEND_DIR):
+    app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
 
 @app.get("/", include_in_schema=False)
 @app.get("/app", include_in_schema=False)
 @app.get("/app/", include_in_schema=False)
 def serve_frontend_app():
-    dist_index = os.path.join("frontend", "dist", "index.html")
+    dist_index = os.path.join(FRONTEND_DIST_DIR, "index.html")
     if os.path.exists(dist_index):
         return FileResponse(dist_index)
-    return FileResponse("frontend/index.html")
+    return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
 
 
 @app.get("/api/status")
@@ -95,3 +100,9 @@ def api_status():
         "status": "online",
         "docs": "/docs"
     }
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True, app_dir=BASE_DIR)

@@ -30,6 +30,8 @@ def migrate_postgres_schema():
             "permanent_address": "TEXT",
             "residential_address": "TEXT",
             "emergency_contact_number": "VARCHAR(40)",
+            "is_notice_period": "BOOLEAN NOT NULL DEFAULT FALSE",
+            "notice_start_date": "DATE",
         },
         "attendance": {
             "shift_id": "INTEGER REFERENCES shifts(id)",
@@ -341,16 +343,16 @@ def seed_leave_types():
     from models.leave_type import LeaveType
 
     leave_catalog = [
-        ("Annual Leave", 12, "Combined annual paid leave balance (12 days/year from Jan to Dec across Casual, Sick, Earned & general leaves, accrued monthly from joining date)"),
-        ("Casual Leave", 12, "Part of combined 12-day Annual Leave pool for short planned or urgent time off"),
-        ("Sick Leave", 12, "Part of combined 12-day Annual Leave pool for medical recovery, illness, or doctor consultations"),
-        ("Earned / Privilege Leave", 12, "Part of combined 12-day Annual Leave pool for planned vacations and extended time off"),
+        ("Annual Leave", 15, "Combined annual paid leave balance (Employee 15/yr, Manager 18/yr, Intern 10/yr, Notice Period 5 days/3 months; monthly carry-forward within current year)"),
+        ("Casual Leave", 15, "Part of combined Annual Leave pool for short planned or urgent time off"),
+        ("Sick Leave", 15, "Part of combined Annual Leave pool for medical recovery, illness, or doctor consultations"),
+        ("Earned / Privilege Leave", 15, "Part of combined Annual Leave pool for planned vacations and extended time off"),
         ("Unpaid Leave", 10, "Loss-of-pay leave when paid leave balances are exhausted"),
         ("Maternity Leave", 180, "Paid maternity care and recovery leave (separate from combined Annual Leave)"),
         ("On Duty (Client / Field Work)", 30, "Official client visits, sales/marketing field work, events & business travel"),
-        ("Compensatory Off", 12, "Part of combined 12-day Annual Leave pool earned for weekend, holiday, or on-call work"),
-        ("Bereavement Leave", 12, "Part of combined 12-day Annual Leave pool for immediate family bereavement"),
-        ("Parental Leave", 12, "Part of combined 12-day Annual Leave pool for paternity or adoptive care"),
+        ("Compensatory Off", 15, "Part of combined Annual Leave pool earned for weekend, holiday, or on-call work"),
+        ("Bereavement Leave", 15, "Part of combined Annual Leave pool for immediate family bereavement"),
+        ("Parental Leave", 15, "Part of combined Annual Leave pool for paternity or adoptive care"),
     ]
 
     with Session(engine) as session:

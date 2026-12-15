@@ -1010,4 +1010,4 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
   );
 }
 
-// 3. ATTENDANCE TAB (Keka-Style Timings, Attendance Log & Calendar)
+

@@ -33,3 +33,5 @@ class Employee(SQLModel, table=True):
     emergency_contact_number: Optional[str] = Field(default=None)
     profile_pic: Optional[str] = Field(default=None)
     employee_status: str = Field(default="active")
+    is_notice_period: bool = Field(default=False)
+    notice_start_date: Optional[date] = Field(default=None)

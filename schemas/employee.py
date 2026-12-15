@@ -84,6 +84,8 @@ class EmployeeUpdate(BaseModel):
     hr_id: Optional[int] = None
     shift_id: Optional[int] = None
     employee_status: Optional[str] = None
+    is_notice_period: Optional[bool] = None
+    notice_start_date: Optional[date] = None
 
     @field_validator(
         "personal_email", "phone", "graduation", "project_name", "work_mode", "location", "date_of_birth",
@@ -129,6 +131,8 @@ class EmployeeHRAssignment(BaseModel):
     manager_id: Optional[int] = None
     hr_id: Optional[int] = None
     project_name: Optional[str] = None
+    is_notice_period: Optional[bool] = None
+    notice_start_date: Optional[date] = None
 
     @field_validator("project_name", mode="before")
     @classmethod
@@ -174,6 +178,8 @@ class EmployeeResponse(BaseModel):
     must_change_password: bool = False
     profile_pic: Optional[str] = None
     employee_status: str
+    is_notice_period: bool = False
+    notice_start_date: Optional[date] = None
     is_clocked_in_today: bool = False
     today_status: str = "Not in yet"
 
