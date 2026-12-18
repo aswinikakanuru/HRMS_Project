@@ -261,6 +261,7 @@ def seed_org_catalog():
         ]),
         ("Executive Leadership", "C-suite & Directors", [
             "Chief Executive Officer",
+            "Chief Growth Officer",
             "Director",
         ]),
     ]
@@ -343,7 +344,7 @@ def seed_leave_types():
     from models.leave_type import LeaveType
 
     leave_catalog = [
-        ("Annual Leave", 15, "Combined annual paid leave balance (Employee 15/yr, Manager 18/yr, Intern 10/yr, Notice Period 5 days/3 months; monthly carry-forward within current year)"),
+        ("Annual Leave", 15, "Combined Annual Pool Includes: Casual Leave · Sick Leave · Earned / Privilege Leave · Compensatory Off · Bereavement Leave · Parental Leave"),
         ("Casual Leave", 15, "Part of combined Annual Leave pool for short planned or urgent time off"),
         ("Sick Leave", 15, "Part of combined Annual Leave pool for medical recovery, illness, or doctor consultations"),
         ("Earned / Privilege Leave", 15, "Part of combined Annual Leave pool for planned vacations and extended time off"),

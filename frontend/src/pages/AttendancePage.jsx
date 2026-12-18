@@ -273,11 +273,7 @@ export default function AttendancePage({ user, employee, isApprover, showToast }
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-lg font-extrabold text-slate-900 font-mono">{liveTime12}</div>
-              <div className="text-[11px] text-slate-400">
-                {todayAtt?.check_in
-                  ? `Clocked in at ${formatClockTime12(todayAtt.check_in)}`
-                  : 'IST Current Time'}
-              </div>
+              <div className="text-[11px] text-slate-400">IST Current Time</div>
             </div>
             <div className="flex items-center gap-2">
               {employee && (!todayAtt?.check_in ? (
@@ -383,9 +379,6 @@ export default function AttendancePage({ user, employee, isApprover, showToast }
                 <h3 className="text-sm font-bold text-slate-800">
                   {logMode === '30days' ? 'Last 30 Days' : logMonthLabel}
                 </h3>
-                {effectiveMyJoining && (
-                  <span className="text-[11px] text-slate-400 font-medium">Joined {effectiveMyJoining}</span>
-                )}
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <button

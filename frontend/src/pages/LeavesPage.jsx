@@ -183,11 +183,6 @@ export default function LeavesPage({ user, employee, isManager, showToast }) {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-800">Leave Balances</h3>
-            {primaryBalances[0]?.policy_label && (
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100">
-                {primaryBalances[0].policy_label}
-              </span>
-            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -363,13 +358,8 @@ export default function LeavesPage({ user, employee, isManager, showToast }) {
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="text-base font-bold text-slate-900">{detailBalance.leave_type_name}</h3>
-                  {detailBalance.policy_label && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 ring-1 ring-indigo-100">
-                      {detailBalance.policy_label}
-                    </span>
-                  )}
                 </div>
-                {detailBalance.description && (
+                {detailBalance.description && !(Array.isArray(detailBalance.combined_leave_types) && detailBalance.combined_leave_types.length > 0) && (
                   <p className="text-xs text-slate-500 mt-0.5">{detailBalance.description}</p>
                 )}
               </div>

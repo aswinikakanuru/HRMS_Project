@@ -219,9 +219,9 @@ class OrganizationDirectoryItem(BaseModel):
 
 class OrganizationTreeNode(BaseModel):
     id: int
-    employee_code: str
+    employee_code: str = ""
     name: str
-    email: EmailStr
+    email: Optional[str] = ""
     role: str
     leadership_title: Optional[str] = None
     department_id: Optional[int] = None
@@ -232,6 +232,9 @@ class OrganizationTreeNode(BaseModel):
     location: Optional[str] = None
     work_mode: str = "On-site"
     profile_pic: Optional[str] = None
+    is_company_root: bool = False
+    node_type: str = "employee"  # organization | business_unit | department | employee
+    tier_label: Optional[str] = None
     direct_reports_count: int = 0
     children: list["OrganizationTreeNode"] = []
 

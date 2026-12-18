@@ -958,10 +958,19 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert all(it["department_id"] == dept1_id and it["work_mode"] == "Hybrid" for it in org_dir)
 
         st_org_tree, org_tree = _req(base_url, "GET", "/employees/organization/tree", headers=h_emp1)
-        assert st_org_tree == 200 and org_tree["total_employees"] >= 1 and len(org_tree["roots"]) >= 1
+        assert st_org_tree == 200 and org_tree["total_employees"] >= 1 and len(org_tree["roots"]) == 1
+        root_org = org_tree["roots"][0]
+        assert root_org["name"] == "LETITBEX AI Solutions" and root_org.get("is_company_root") is True and root_org.get("node_type") == "organization"
+        assert any(ch.get("node_type") == "executive" for ch in root_org.get("children", [])), root_org
+        assert any(ch.get("node_type") == "department" for ch in root_org.get("children", [])), root_org
+        assert not any(ch.get("node_type") == "business_unit" for ch in root_org.get("children", [])), root_org
+        # Regular Employee cannot be assigned as Reporting Manager; CEO/CGO cannot have Reporting Manager
+        assert _req(base_url, "PATCH", f"/employees/{emp2['emp_id']}/assign", body={"manager_id": emp1["emp_id"]}, headers=h_hr)[0] == 400
+        st_ceo_upd, ceo_after_upd = _req(base_url, "PATCH", f"/employees/{ceo['emp_id']}/assign", body={"manager_id": mgr1["emp_id"]}, headers=h_hr)
+        assert st_ceo_upd == 200 and ceo_after_upd["manager_id"] is None, ceo_after_upd
         def _tree_contains(nodes, email_target):
             for n in nodes:
-                if n["email"].lower() == email_target.lower():
+                if (n.get("email") or "").lower() == email_target.lower():
                     return True
                 if _tree_contains(n.get("children", []), email_target):
                     return True
@@ -1187,9 +1196,12 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Other Leave Types Available :" in leaves_page_src
         assert leaves_page_src.index("Leave History") < leaves_page_src.index("Leave Balances")
         assert "<svg" in leaves_page_src
-        assert "policy_label" in leaves_page_src
+        assert "policy_label" not in leaves_page_src
         assert "LETITBEX AI Solutions" in src_map["layouts/PortalLayout.jsx"]
-        assert "is_notice_period" in src_map["pages/TeamPage.jsx"]
+        team_page_all_src = src_map["pages/TeamPage.jsx"]
+        assert "is_notice_period" in team_page_all_src
+        assert "managerCandidates" in team_page_all_src
+        assert '<option value="CGO">CGO</option>' in team_page_all_src
         assert "+ Apply Leave" in html
         assert "+ Apply Leave / On Duty" not in html
         assert "annual_quota} days" not in html
@@ -1240,7 +1252,9 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "W-OFF" in att_tab_section
         assert "st === 'Week Off' ? null" in att_tab_section
         assert "/attendance/logs?days=30" in att_tab_section
-        assert "Clocked in at ${formatClockTime12(todayAtt.check_in)} ·" not in html
+        assert "Clocked in at" not in att_tab_section
+        assert "Joined {effectiveMyJoining}" not in att_tab_section
+        assert "All (${allActivity.length})" not in home_tab_section
         assert "/attendance/logs" in html
         assert "/attendance/calendar" in html
         assert "isHROnly" in att_tab_section

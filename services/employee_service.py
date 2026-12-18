@@ -379,8 +379,15 @@ def assign_employee_by_hr(session: Session, employee_id: int, assign_data: Emplo
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Employee cannot be their own reporting manager",
                 )
-            if not session.get(Employee, assign_data.manager_id):
+            mgr_emp = session.get(Employee, assign_data.manager_id)
+            if not mgr_emp:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reporting manager not found")
+            mgr_user = session.get(User, mgr_emp.user_id) if mgr_emp.user_id else None
+            if mgr_user and mgr_user.role not in {"Manager", "Leadership"}:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Reporting manager must have Manager or Executive Leadership role",
+                )
         emp.manager_id = assign_data.manager_id
 
     if "hr_id" in fields_set:
@@ -437,6 +444,15 @@ def assign_employee_by_hr(session: Session, employee_id: int, assign_data: Emplo
             emp.notice_start_date = None
     elif "notice_start_date" in fields_set:
         emp.notice_start_date = assign_data.notice_start_date
+
+    # Top executives (CEO and CGO) do not have reporting managers
+    linked_user = session.get(User, emp.user_id) if emp.user_id else None
+    linked_desig = session.get(Designation, emp.designation_id) if emp.designation_id else None
+    exec_text = f"{linked_user.leadership_title or '' if linked_user else ''} {linked_desig.title or '' if linked_desig else ''}".lower()
+    if linked_user and linked_user.role == "Leadership" and any(
+        k in exec_text for k in ("ceo", "cgo", "chief executive", "chief growth")
+    ):
+        emp.manager_id = None
 
     session.add(emp)
     session.commit()
@@ -814,75 +830,212 @@ def get_organization_directory(
     return items
 
 
+def _is_top_executive(user_obj: Optional[User], desig_title: Optional[str]) -> bool:
+    if not user_obj or user_obj.role != "Leadership":
+        return False
+    combined = f"{user_obj.leadership_title or ''} {desig_title or ''}".strip().lower()
+    return any(k in combined for k in ("ceo", "cgo", "chief executive", "chief growth"))
+
+
 def get_organization_tree(
     session: Session,
     department_id: Optional[int] = None,
 ) -> OrganizationTreeResponse:
-    """Build company-wide hierarchical Organization Tree based on reporting manager links."""
+    """
+    Build clean Keka-style hierarchical Organization Tree:
+    Organization (LETITBEX AI Solutions) -> Executive Leadership (CEO & CGO) -> Departments -> Designations.
+    """
     active_emps, _, user_map, dept_map, desig_map = _build_org_context(session)
+    if not active_emps:
+        return OrganizationTreeResponse(total_employees=0, roots=[])
+
+    # Identify CEO & CGO (neither has a reporting manager; sit directly under Organization)
+    exec_candidates: list[Employee] = []
+    for e in active_emps:
+        u = user_map.get(e.user_id) if e.user_id else None
+        d_title = desig_map.get(e.designation_id) if e.designation_id else None
+        if _is_top_executive(u, d_title):
+            exec_candidates.append(e)
+
+    def _exec_sort_key(emp_obj: Employee):
+        u = user_map.get(emp_obj.user_id) if emp_obj.user_id else None
+        d_title = desig_map.get(emp_obj.designation_id) if emp_obj.designation_id else None
+        combined = f"{u.leadership_title or '' if u else ''} {d_title or ''}".lower()
+        is_ceo = "ceo" in combined or "chief executive" in combined
+        return (0 if is_ceo else 1, f"{emp_obj.firstname} {emp_obj.lastname}".lower())
+
+    exec_candidates.sort(key=_exec_sort_key)
+    exec_ids = {e.id for e in exec_candidates}
+
     filtered = [
         e for e in active_emps
-        if department_id is None or e.department_id == department_id
+        if e.id not in exec_ids and (department_id is None or e.department_id == department_id)
     ]
-    scoped_ids = {e.id for e in filtered}
-    children_map: dict[Optional[int], list[Employee]] = {}
 
-    for e in filtered:
-        parent_id = e.manager_id if (e.manager_id in scoped_ids and e.manager_id != e.id) else None
-        children_map.setdefault(parent_id, []).append(e)
+    def _emp_tier(emp_obj: Employee) -> int:
+        u = user_map.get(emp_obj.user_id) if emp_obj.user_id else None
+        role_val = (u.role if u else "Employee") or "Employee"
+        lead_val = (u.leadership_title or "").strip().lower() if u else ""
+        desig_val = (desig_map.get(emp_obj.designation_id) or "").strip().lower() if emp_obj.designation_id else ""
+        emp_status = (getattr(emp_obj, "employee_status", None) or "active").strip().lower()
+        combined = f"{lead_val} {desig_val}".strip()
+
+        if "intern" in desig_val or emp_status == "intern":
+            return 3
+        if role_val == "Leadership" or any(w in combined for w in ("director", "head of", "dept head", "department head", "vice president")) or "vp" in combined.split():
+            return 0
+        if role_val in {"Manager", "HR", "Admin"} or any(w in combined for w in ("manager", "lead")):
+            return 1
+        return 2
 
     def _sort_key(emp_obj: Employee):
         u = user_map.get(emp_obj.user_id) if emp_obj.user_id else None
         role_val = u.role if u else "Employee"
-        lead_val = (u.leadership_title or "").lower() if u else ""
-        rank = 5
-        if role_val == "Leadership" and "ceo" in lead_val:
-            rank = 0
-        elif role_val == "Leadership":
-            rank = 1
-        elif role_val == "Admin":
-            rank = 2
-        elif role_val == "HR":
-            rank = 3
-        elif role_val == "Manager":
-            rank = 4
-        return (rank, f"{emp_obj.firstname} {emp_obj.lastname}".lower())
+        tier = _emp_tier(emp_obj)
+        sub = 0
+        if tier == 1:
+            sub = {"Manager": 0, "HR": 1, "Admin": 2}.get(role_val, 3)
+        elif tier == 2:
+            desig_val = (desig_map.get(emp_obj.designation_id) or "").lower() if emp_obj.designation_id else ""
+            sub = 0 if ("lead" in desig_val or "senior" in desig_val) else 1
+        return (tier, sub, f"{emp_obj.firstname} {emp_obj.lastname}".lower())
 
-    visited: set[int] = set()
+    dept_buckets: dict[Optional[int], list[Employee]] = {}
+    for emp_obj in sorted(filtered, key=_sort_key):
+        dept_buckets.setdefault(emp_obj.department_id, []).append(emp_obj)
 
-    def _build_node(emp_obj: Employee) -> OrganizationTreeNode:
-        visited.add(emp_obj.id)
-        u = user_map.get(emp_obj.user_id) if emp_obj.user_id else None
-        raw_children = sorted(children_map.get(emp_obj.id, []), key=_sort_key)
-        child_nodes = [_build_node(ch) for ch in raw_children if ch.id not in visited]
-        return OrganizationTreeNode(
-            id=emp_obj.id,
-            employee_code=emp_obj.employee_code,
-            name=f"{emp_obj.firstname} {emp_obj.lastname}".strip(),
-            email=emp_obj.email,
-            role=u.role if u else "Employee",
-            leadership_title=u.leadership_title if u else None,
-            department_id=emp_obj.department_id,
-            department_name=dept_map.get(emp_obj.department_id) if emp_obj.department_id else None,
-            designation_title=desig_map.get(emp_obj.designation_id) if emp_obj.designation_id else None,
-            manager_id=emp_obj.manager_id,
-            location=getattr(emp_obj, "location", None),
-            work_mode=normalize_work_mode(getattr(emp_obj, "work_mode", None)),
-            profile_pic=emp_obj.profile_pic,
-            direct_reports_count=len(child_nodes),
-            children=child_nodes,
+    def _build_dept_employee_tree(dept_emps: list[Employee]) -> list[OrganizationTreeNode]:
+        sorted_emps = sorted(dept_emps, key=_sort_key)
+        dept_ids = {e.id for e in sorted_emps}
+        heads = [e for e in sorted_emps if _emp_tier(e) == 0]
+        managers = [e for e in sorted_emps if _emp_tier(e) == 1]
+
+        children_map: dict[Optional[int], list[Employee]] = {}
+        for e in sorted_emps:
+            explicit_mgr_in_dept = e.manager_id if (e.manager_id in dept_ids and e.manager_id != e.id) else None
+            if explicit_mgr_in_dept is not None:
+                parent_id: Optional[int] = explicit_mgr_in_dept
+            else:
+                tier = _emp_tier(e)
+                if tier == 0:
+                    parent_id = None
+                elif tier == 1:
+                    parent_id = heads[0].id if heads else None
+                else:
+                    parent_id = managers[0].id if managers else (heads[0].id if heads else None)
+            children_map.setdefault(parent_id, []).append(e)
+
+        visited: set[int] = set()
+
+        def _build_emp_node(emp_obj: Employee) -> OrganizationTreeNode:
+            visited.add(emp_obj.id)
+            u = user_map.get(emp_obj.user_id) if emp_obj.user_id else None
+            raw_children = sorted(children_map.get(emp_obj.id, []), key=_sort_key)
+            child_nodes = [_build_emp_node(ch) for ch in raw_children if ch.id not in visited]
+            return OrganizationTreeNode(
+                id=emp_obj.id,
+                employee_code=emp_obj.employee_code,
+                name=f"{emp_obj.firstname} {emp_obj.lastname}".strip(),
+                email=emp_obj.email,
+                role=u.role if u else "Employee",
+                leadership_title=u.leadership_title if u else None,
+                department_id=emp_obj.department_id,
+                department_name=dept_map.get(emp_obj.department_id) if emp_obj.department_id else None,
+                designation_title=desig_map.get(emp_obj.designation_id) if emp_obj.designation_id else None,
+                manager_id=emp_obj.manager_id,
+                location=getattr(emp_obj, "location", None),
+                work_mode=normalize_work_mode(getattr(emp_obj, "work_mode", None)),
+                profile_pic=emp_obj.profile_pic,
+                is_company_root=False,
+                node_type="employee",
+                tier_label=None,
+                direct_reports_count=len(child_nodes),
+                children=child_nodes,
+            )
+
+        dept_roots: list[OrganizationTreeNode] = []
+        for top_e in sorted(children_map.get(None, []), key=_sort_key):
+            if top_e.id not in visited:
+                dept_roots.append(_build_emp_node(top_e))
+        for emp_obj in sorted_emps:
+            if emp_obj.id not in visited:
+                dept_roots.append(_build_emp_node(emp_obj))
+        return dept_roots
+
+    exec_nodes: list[OrganizationTreeNode] = []
+    for ex in exec_candidates:
+        u = user_map.get(ex.user_id) if ex.user_id else None
+        d_title = desig_map.get(ex.designation_id) if ex.designation_id else None
+        exec_nodes.append(
+            OrganizationTreeNode(
+                id=ex.id,
+                employee_code=ex.employee_code,
+                name=f"{ex.firstname} {ex.lastname}".strip(),
+                email=ex.email,
+                role=u.role if u else "Leadership",
+                leadership_title=u.leadership_title if u else None,
+                department_id=ex.department_id,
+                department_name=dept_map.get(ex.department_id) if ex.department_id else None,
+                designation_title=d_title or (u.leadership_title if u else "CEO"),
+                manager_id=None,
+                location=getattr(ex, "location", None),
+                work_mode=normalize_work_mode(getattr(ex, "work_mode", None)),
+                profile_pic=ex.profile_pic,
+                is_company_root=False,
+                node_type="executive",
+                tier_label=None,
+                direct_reports_count=0,
+                children=[],
+            )
         )
 
-    roots: list[OrganizationTreeNode] = []
-    for root_emp in sorted(children_map.get(None, []), key=_sort_key):
-        if root_emp.id not in visited:
-            roots.append(_build_node(root_emp))
-    # Any cycle remnants become top-level fallback roots
-    for emp_obj in sorted(filtered, key=_sort_key):
-        if emp_obj.id not in visited:
-            roots.append(_build_node(emp_obj))
+    dept_nodes: list[OrganizationTreeNode] = []
+    sorted_dept_ids = sorted(
+        dept_buckets.keys(),
+        key=lambda did: (dept_map.get(did) or "zzz").lower() if did is not None else "zzz",
+    )
+    for did in sorted_dept_ids:
+        d_emps = dept_buckets[did]
+        d_name = dept_map.get(did) if did is not None else "General"
+        emp_tree = _build_dept_employee_tree(d_emps)
+        dept_nodes.append(
+            OrganizationTreeNode(
+                id=-(2000 + did) if did is not None else -2999,
+                employee_code=f"DEPT-{did if did is not None else 0}",
+                name=d_name or "Department",
+                email="",
+                role="Department",
+                leadership_title=None,
+                department_id=did,
+                department_name=d_name,
+                designation_title=None,
+                is_company_root=False,
+                node_type="department",
+                tier_label=None,
+                direct_reports_count=len(d_emps),
+                children=emp_tree,
+            )
+        )
 
-    return OrganizationTreeResponse(total_employees=len(filtered), roots=roots)
+    company_children = exec_nodes + dept_nodes
+    total_count = len(filtered) + (len(exec_candidates) if department_id is None else 0)
+    company_root = OrganizationTreeNode(
+        id=0,
+        employee_code="LETITBEX",
+        name="LETITBEX AI Solutions",
+        email="",
+        role="Company",
+        leadership_title=None,
+        designation_title=None,
+        work_mode="On-site",
+        is_company_root=True,
+        node_type="organization",
+        tier_label=None,
+        direct_reports_count=len(company_children),
+        children=company_children,
+    )
+
+    return OrganizationTreeResponse(total_employees=total_count, roots=[company_root])
 
 
 def delete_employee(session: Session, employee_id: int, current_user: User) -> dict:

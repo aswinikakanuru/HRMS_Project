@@ -460,9 +460,9 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
           <h3 className="font-bold text-slate-900 text-base">History</h3>
           <div className="flex flex-wrap gap-1.5 text-xs">
             {[
-              { id: 'all', label: `All (${allActivity.length})` },
-              { id: 'leaves', label: `Leaves (${leaveHist.length})` },
-              { id: 'wfh', label: `WFH (${wfhHist.length})` },
+              { id: 'all', label: 'All' },
+              { id: 'leaves', label: 'Leaves' },
+              { id: 'wfh', label: 'WFH' },
             ].map(t => (
               <button
                 key={t.id}

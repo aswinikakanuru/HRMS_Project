@@ -189,13 +189,14 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
   const handleSaveAssignment = async (e) => {
     e.preventDefault();
     if (!assignEmp) return;
+    const noReportingMgr = assignRole === 'Leadership' && ['CEO', 'CGO'].includes(assignLeadershipTitle);
     try {
       await api(`/employees/${assignEmp.id}/assign`, 'PATCH', {
         role: assignRole,
         leadership_title: assignRole === 'Leadership' ? assignLeadershipTitle : null,
         department_id: assignDeptId ? parseInt(assignDeptId, 10) : null,
         designation_id: assignDesigId ? parseInt(assignDesigId, 10) : null,
-        manager_id: assignMgrId ? parseInt(assignMgrId, 10) : null,
+        manager_id: noReportingMgr ? null : (assignMgrId ? parseInt(assignMgrId, 10) : null),
         hr_id: assignRole === 'HR' ? null : (assignHrId ? parseInt(assignHrId, 10) : null),
         project_name: assignProjectName.trim() || null,
         is_notice_period: assignNoticePeriod,
@@ -233,8 +234,21 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
   };
 
   const mgrSource = allEmployees.length > 0 ? allEmployees : employees;
+  const managerCandidates = mgrSource.filter(e => ['Manager', 'Leadership'].includes(e.role));
   const hrCandidates = mgrSource.filter(e => e.role === 'HR');
-  const uniqueManagers = Array.from(new Map(mgrSource.filter(e => e.manager_id && e.manager_name).map(e => [e.manager_id, e.manager_name])).entries());
+  const isTopExecutive = (empObj) => {
+    if (!empObj || empObj.role !== 'Leadership') return false;
+    const text = `${empObj.leadership_title || ''} ${empObj.designation_title || ''}`.toLowerCase();
+    return ['ceo', 'cgo', 'chief executive', 'chief growth'].some(k => text.includes(k));
+  };
+  const managerCandidateIds = new Set(managerCandidates.map(m => m.id));
+  const uniqueManagers = Array.from(
+    new Map(
+      mgrSource
+        .filter(e => e.manager_id && e.manager_name && managerCandidateIds.has(e.manager_id))
+        .map(e => [e.manager_id, e.manager_name])
+    ).entries()
+  );
   const visibleDepartments = isGlobal
     ? departments.map(d => [String(d.id), d.name])
     : Array.from(new Map(mgrSource.filter(e => e.department_id && e.department_name).map(e => [String(e.department_id), e.department_name])).entries());
@@ -420,23 +434,25 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                       </span>
                     </div>
                     <div className="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-600 space-y-1.5">
-                      <div className="flex justify-between items-center gap-2">
-                        <span>Reporting Manager</span>
-                        {isHROnly ? (
-                          <select
-                            value={emp.manager_id || ''}
-                            onChange={e => handleUpdateManager(emp.id, e.target.value)}
-                            className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-semibold max-w-[165px]"
-                          >
-                            <option value="">None / HR Review</option>
-                            {mgrSource.filter(m => m.id !== emp.id).map(m => (
-                              <option key={m.id} value={m.id}>{m.firstname} {m.lastname} ({m.leadership_title || m.role})</option>
-                            ))}
-                          </select>
-                        ) : (
-                          <strong className="text-slate-800">{emp.manager_name || 'Not Assigned'}</strong>
-                        )}
-                      </div>
+                      {!isTopExecutive(emp) && (
+                        <div className="flex justify-between items-center gap-2">
+                          <span>Reporting Manager</span>
+                          {isHROnly ? (
+                            <select
+                              value={emp.manager_id || ''}
+                              onChange={e => handleUpdateManager(emp.id, e.target.value)}
+                              className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-semibold max-w-[165px]"
+                            >
+                              <option value="">None / HR Review</option>
+                              {managerCandidates.filter(m => m.id !== emp.id).map(m => (
+                                <option key={m.id} value={m.id}>{m.firstname} {m.lastname} ({m.leadership_title || m.role})</option>
+                              ))}
+                            </select>
+                          ) : (
+                            <strong className="text-slate-800">{emp.manager_name || 'Not Assigned'}</strong>
+                          )}
+                        </div>
+                      )}
                       {emp.role !== 'HR' && (
                         <div className="flex justify-between items-center gap-2">
                           <span>HR</span>
@@ -693,9 +709,18 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                 {assignRole === 'Leadership' ? (
                   <div>
                     <label className="font-semibold block mb-1">Leadership Title</label>
-                    <select value={assignLeadershipTitle} onChange={e => setAssignLeadershipTitle(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 font-medium">
+                    <select
+                      value={assignLeadershipTitle}
+                      onChange={e => {
+                        const nextTitle = e.target.value;
+                        setAssignLeadershipTitle(nextTitle);
+                        if (['CEO', 'CGO'].includes(nextTitle)) setAssignMgrId('');
+                      }}
+                      className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50 font-medium"
+                    >
                       <option value="Director">Director</option>
                       <option value="CEO">CEO</option>
+                      <option value="CGO">CGO</option>
                     </select>
                   </div>
                 ) : (
@@ -703,19 +728,19 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                     <label className="font-semibold block mb-1">Reporting Manager</label>
                     <select value={assignMgrId} onChange={e => setAssignMgrId(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
                       <option value="">None / HR Review</option>
-                      {mgrSource.filter(m => m.id !== assignEmp.id).map(m => (
+                      {managerCandidates.filter(m => m.id !== assignEmp.id).map(m => (
                         <option key={m.id} value={m.id}>{m.firstname} {m.lastname} ({m.leadership_title || m.role})</option>
                       ))}
                     </select>
                   </div>
                 )}
               </div>
-              {assignRole === 'Leadership' && (
+              {assignRole === 'Leadership' && !['CEO', 'CGO'].includes(assignLeadershipTitle) && (
                 <div>
                   <label className="font-semibold block mb-1">Reporting Manager</label>
                   <select value={assignMgrId} onChange={e => setAssignMgrId(e.target.value)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-slate-50">
                     <option value="">None / HR Review</option>
-                    {mgrSource.filter(m => m.id !== assignEmp.id).map(m => (
+                    {managerCandidates.filter(m => m.id !== assignEmp.id).map(m => (
                       <option key={m.id} value={m.id}>{m.firstname} {m.lastname} ({m.leadership_title || m.role})</option>
                     ))}
                   </select>
