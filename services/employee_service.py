@@ -867,9 +867,23 @@ def get_organization_tree(
     exec_candidates.sort(key=_exec_sort_key)
     exec_ids = {e.id for e in exec_candidates}
 
+    exec_dept_ids = {
+        did for did, dname in dept_map.items()
+        if (dname or "").strip().lower() == "executive leadership"
+    }
+    dev_dept_id = next(
+        (did for did, dname in dept_map.items() if (dname or "").strip().lower() == "development"),
+        None,
+    )
+
+    def _effective_tree_dept_id(emp_obj: Employee) -> Optional[int]:
+        if emp_obj.department_id in exec_dept_ids and dev_dept_id is not None:
+            return dev_dept_id
+        return emp_obj.department_id
+
     filtered = [
         e for e in active_emps
-        if e.id not in exec_ids and (department_id is None or e.department_id == department_id)
+        if e.id not in exec_ids and (department_id is None or _effective_tree_dept_id(e) == department_id)
     ]
 
     def _emp_tier(emp_obj: Employee) -> int:
@@ -902,7 +916,10 @@ def get_organization_tree(
 
     dept_buckets: dict[Optional[int], list[Employee]] = {}
     for emp_obj in sorted(filtered, key=_sort_key):
-        dept_buckets.setdefault(emp_obj.department_id, []).append(emp_obj)
+        eff_dept_id = _effective_tree_dept_id(emp_obj)
+        if eff_dept_id in exec_dept_ids:
+            eff_dept_id = dev_dept_id
+        dept_buckets.setdefault(eff_dept_id, []).append(emp_obj)
 
     def _build_dept_employee_tree(dept_emps: list[Employee]) -> list[OrganizationTreeNode]:
         sorted_emps = sorted(dept_emps, key=_sort_key)

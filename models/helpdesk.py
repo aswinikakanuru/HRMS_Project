@@ -19,6 +19,8 @@ class HelpDeskTicket(SQLModel, table=True):
     subject: str
     description: str
     status: str = Field(default="open", index=True)
+    attachment_url: Optional[str] = Field(default=None)
+    attachment_filename: Optional[str] = Field(default=None)
     resolution_notes: Optional[str] = None
     updated_by_name: Optional[str] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

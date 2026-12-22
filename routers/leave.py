@@ -20,6 +20,7 @@ from services.leave_service import (
     get_employee_leaves,
     get_hr_awaiting_manager_leaves,
     get_pending_leaves as get_pending_leaves_service,
+    get_team_leaves_overview as get_team_leaves_overview_service,
     review_leave as review_leave_service,
 )
 
@@ -84,6 +85,16 @@ def get_hr_tracking_leaves(
     current_emp: Employee = Depends(get_current_employee),
 ):
     return get_hr_awaiting_manager_leaves(session, current_user, current_emp)
+
+
+@router.get("/team-overview")
+def get_team_leaves_overview(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(require_roles(["HR", "Manager", "Leadership"])),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    """Leave balances (taken & remaining days) + leave history for employees visible to HR, Reporting Managers, and Leadership."""
+    return get_team_leaves_overview_service(session, current_user, current_emp)
 
 
 @router.post("/{leave_id}/review", response_model=LeaveApprovalResponse)

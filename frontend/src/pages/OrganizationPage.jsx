@@ -231,9 +231,11 @@ export default function OrganizationPage({ showToast }) {
                 className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
               >
                 <option value="">All Departments</option>
-                {departments.map(d => (
-                  <option key={d.id} value={d.id}>{d.name}</option>
-                ))}
+                {departments
+                  .filter(d => (d.name || '').trim().toLowerCase() !== 'executive leadership')
+                  .map(d => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
               </select>
             </div>
             <div className="flex items-center gap-2 text-xs">

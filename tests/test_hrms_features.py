@@ -575,6 +575,20 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert ann_after["consumed_days"] == consumed_before + 1, ann_after
         assert ann_after["available_days"] == round(max(0.0, avail_before - 1.0), 2), (avail_before, ann_after)
         assert bal_after[2]["consumed_days"] == 0
+
+        # Reporting Manager & HR can view employees' leaves taken & remaining days (regular Employee is 403)
+        assert _req(base_url, "GET", "/leaves/team-overview", headers=h_emp1)[0] == 403
+        st_mgr_ov, mgr_ov = _req(base_url, "GET", "/leaves/team-overview", headers=h_mgr1)
+        assert st_mgr_ov == 200
+        mgr_emp1_row = next((e for e in mgr_ov["employees"] if e["employee_id"] == emp1["emp_id"]), None)
+        assert mgr_emp1_row is not None and mgr_emp1_row["consumed_days"] == ann_after["consumed_days"] and mgr_emp1_row["available_days"] == ann_after["available_days"], mgr_emp1_row
+        assert any(l["id"] == sk_lv["id"] and l["leave_type_name"] == "Sick Leave" for l in mgr_emp1_row["leaves"])
+        assert all(e["employee_id"] != emp2["emp_id"] for e in mgr_ov["employees"])
+        st_hr_ov, hr_ov = _req(base_url, "GET", "/leaves/team-overview", headers=h_hr)
+        assert st_hr_ov == 200
+        assert any(e["employee_id"] == emp1["emp_id"] for e in hr_ov["employees"])
+        assert any(e["employee_id"] == emp2["emp_id"] for e in hr_ov["employees"])
+
         _req(
             base_url,
             "PUT",
@@ -716,7 +730,7 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         st_hd, _ = _req(base_url, "DELETE", f"/holidays/{hol['id']}", headers=h_hr)
         assert st_hd == 204
 
-        # Help Desk flow (Keka-style categories & issue routing):
+        # Help Desk flow (Keka-style categories, optional attachment & issue routing):
         st_hcats, hcats = _req(base_url, "GET", "/helpdesk/categories", headers=h_emp1)
         assert st_hcats == 200 and len(hcats) >= 7
         it_cat = next(c for c in hcats if c["category"] == "IT : Network, VPN & Email Access")
@@ -727,6 +741,23 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert hr_doc_cat["assigned_to_email"] == hr["email"] and hr_doc_cat["description"]
         mgr_cat = next(c for c in hcats if c["category"] == "Manager : Team & Work Support")
         assert mgr_cat["assigned_to_email"] == mgr1["email"]
+
+        # Upload optional Help Desk ticket attachment (multipart) and link to ticket
+        hd_mp_body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="vpn_error.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode("utf-8") + tiny_png + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        hd_up_req = urllib.request.Request(
+            f"{base_url}/helpdesk/upload-attachment",
+            data=hd_mp_body,
+            headers={**h_emp1, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(hd_up_req, timeout=10) as hd_up_resp:
+            assert hd_up_resp.status == 200
+            att_res = json.loads(hd_up_resp.read().decode("utf-8"))
+        assert att_res["attachment_url"].startswith("/static/uploads/helpdesk/") and att_res["attachment_filename"] == "vpn_error.png", att_res
 
         # 1) IT ticket -> routed ONLY to IT Manager (mgr2), NOT HR
         st_hd1, t_res = _req(
@@ -739,10 +770,13 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
                 "priority": "High",
                 "subject": "Laptop VPN issue",
                 "description": "Cannot connect",
+                "attachment_url": att_res["attachment_url"],
+                "attachment_filename": att_res["attachment_filename"],
             },
             headers=h_emp1,
         )
         assert st_hd1 == 201 and t_res["status"] == "open" and t_res["ticket_code"].startswith("HD-")
+        assert t_res["attachment_url"] == att_res["attachment_url"] and t_res["attachment_filename"] == "vpn_error.png"
         assert t_res["assigned_team"] == "IT" and t_res["issue_type"] == "VPN / Wi-Fi / Network Access"
         _, notifs_it_mgr = _req(base_url, "GET", "/notifications/", headers=h_mgr2)
         assert any(t_res["ticket_code"] in n["title"] for n in notifs_it_mgr)
@@ -963,6 +997,10 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert root_org["name"] == "LETITBEX AI Solutions" and root_org.get("is_company_root") is True and root_org.get("node_type") == "organization"
         assert any(ch.get("node_type") == "executive" for ch in root_org.get("children", [])), root_org
         assert any(ch.get("node_type") == "department" for ch in root_org.get("children", [])), root_org
+        assert not any(
+            ch.get("node_type") == "department" and (ch.get("name") or "").lower() == "executive leadership"
+            for ch in root_org.get("children", [])
+        ), root_org
         assert not any(ch.get("node_type") == "business_unit" for ch in root_org.get("children", [])), root_org
         # Regular Employee cannot be assigned as Reporting Manager; CEO/CGO cannot have Reporting Manager
         assert _req(base_url, "PATCH", f"/employees/{emp2['emp_id']}/assign", body={"manager_id": emp1["emp_id"]}, headers=h_hr)[0] == 400
@@ -1197,6 +1235,8 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert leaves_page_src.index("Leave History") < leaves_page_src.index("Leave Balances")
         assert "<svg" in leaves_page_src
         assert "policy_label" not in leaves_page_src
+        assert "Employee Leaves" in leaves_page_src
+        assert "/leaves/team-overview" in leaves_page_src
         assert "LETITBEX AI Solutions" in src_map["layouts/PortalLayout.jsx"]
         team_page_all_src = src_map["pages/TeamPage.jsx"]
         assert "is_notice_period" in team_page_all_src
@@ -1313,6 +1353,11 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Raise a ticket" in html
         assert "Open Tickets" in html
         assert "Closed Tickets" in html
+        hd_src = src_map["pages/HelpDeskPage.jsx"]
+        assert "Subject of the issue in a line" in hd_src
+        assert "Ticket title is required" in hd_src
+        assert "Attach File" in hd_src
+        assert "/helpdesk/upload-attachment" in hd_src
         assert "Pending Manager (Tier 1)" not in html
         assert "Pending HR (Tier 2)" not in html
         assert "Pending Director / CEO" not in html

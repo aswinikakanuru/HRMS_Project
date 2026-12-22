@@ -9,6 +9,8 @@ class HelpDeskCreate(BaseModel):
     priority: str = "Medium"
     subject: str
     description: str
+    attachment_url: Optional[str] = None
+    attachment_filename: Optional[str] = None
 
 
 class HelpDeskUpdate(BaseModel):
@@ -34,6 +36,8 @@ class HelpDeskResponse(BaseModel):
     subject: str
     description: str
     status: str
+    attachment_url: Optional[str] = None
+    attachment_filename: Optional[str] = None
     resolution_notes: Optional[str] = None
     updated_by_name: Optional[str] = None
     created_at: datetime

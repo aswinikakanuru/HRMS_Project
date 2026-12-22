@@ -70,6 +70,8 @@ def migrate_postgres_schema():
             "assigned_to_employee_id": "INTEGER REFERENCES employees(id)",
             "assigned_to_name": "VARCHAR(255)",
             "assigned_to_email": "VARCHAR(255)",
+            "attachment_url": "TEXT",
+            "attachment_filename": "VARCHAR(255)",
         },
     }
 
@@ -190,9 +192,11 @@ def seed_org_catalog():
     from models.department import Department
     from models.designation import Designation
     from models.employee import Employee
+    from models.user import User
 
     org_catalog = [
         ("Development", "Software & product engineering", [
+            "Director",
             "Software Engineer",
             "Senior Software Engineer",
             "Frontend Developer",
@@ -259,10 +263,9 @@ def seed_org_catalog():
             "IT Manager",
             "Intern",
         ]),
-        ("Executive Leadership", "C-suite & Directors", [
+        ("Executive Leadership", "C-suite executives (CEO & CGO)", [
             "Chief Executive Officer",
             "Chief Growth Officer",
-            "Director",
         ]),
     ]
 
@@ -293,6 +296,48 @@ def seed_org_catalog():
                 session.commit()
                 session.refresh(dept)
                 dept_by_name[dept_name] = dept
+
+        # Move misplaced Director designation & non-CEO/CGO employees from Executive Leadership -> Development
+        exec_dept = dept_by_name.get("Executive Leadership")
+        dev_dept_row = dept_by_name.get("Development")
+        if exec_dept and dev_dept_row:
+            exec_dir_desig = session.exec(
+                select(Designation).where(
+                    Designation.title == "Director",
+                    Designation.department_id == exec_dept.id,
+                )
+            ).first()
+            dev_dir_desig = session.exec(
+                select(Designation).where(
+                    Designation.title == "Director",
+                    Designation.department_id == dev_dept_row.id,
+                )
+            ).first()
+            if exec_dir_desig:
+                if not dev_dir_desig:
+                    exec_dir_desig.department_id = dev_dept_row.id
+                    session.add(exec_dir_desig)
+                    session.commit()
+                    dev_dir_desig = exec_dir_desig
+                else:
+                    for emp in session.exec(select(Employee).where(Employee.designation_id == exec_dir_desig.id)).all():
+                        emp.designation_id = dev_dir_desig.id
+                        emp.department_id = dev_dept_row.id
+                        session.add(emp)
+                    session.commit()
+                    session.delete(exec_dir_desig)
+                    session.commit()
+            for emp in session.exec(select(Employee).where(Employee.department_id == exec_dept.id)).all():
+                u_row = session.get(User, emp.user_id) if emp.user_id else None
+                d_row = session.get(Designation, emp.designation_id) if emp.designation_id else None
+                combined_exec = f"{u_row.leadership_title or '' if u_row else ''} {d_row.title or '' if d_row else ''}".lower()
+                is_c_suite = any(k in combined_exec for k in ("ceo", "cgo", "chief executive", "chief growth"))
+                if not is_c_suite:
+                    emp.department_id = dev_dept_row.id
+                    if dev_dir_desig and (not d_row or "director" in (d_row.title or "").lower()):
+                        emp.designation_id = dev_dir_desig.id
+                    session.add(emp)
+            session.commit()
 
         # Fix historical IT Lead mapped to dept 1 -> move to IT department if IT exists
         it_dept = dept_by_name.get("IT")

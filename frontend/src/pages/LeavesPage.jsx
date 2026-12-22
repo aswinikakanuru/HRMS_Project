@@ -19,6 +19,13 @@ export default function LeavesPage({ user, employee, isManager, showToast }) {
   const [balances, setBalances] = useState([]);
   const [pendingLeaves, setPendingLeaves] = useState([]);
   const [hrTrackingLeaves, setHrTrackingLeaves] = useState([]);
+  const [teamOverview, setTeamOverview] = useState({ employees: [], leave_records: [] });
+  const [leaveTab, setLeaveTab] = useState('my'); // 'my' | 'team'
+  const [teamSubView, setTeamSubView] = useState('balances'); // 'balances' | 'history'
+  const [teamSearch, setTeamSearch] = useState('');
+  const [teamDeptFilter, setTeamDeptFilter] = useState('');
+  const [teamStatusFilter, setTeamStatusFilter] = useState('all');
+  const [selectedEmpLeaves, setSelectedEmpLeaves] = useState(null);
   const [leaveTypes, setLeaveTypes] = useState([]);
   const [detailBalance, setDetailBalance] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -28,6 +35,8 @@ export default function LeavesPage({ user, employee, isManager, showToast }) {
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const canViewTeamLeaves = Boolean(user && ['HR', 'Manager', 'Leadership'].includes(user.role));
 
   const loadAll = useCallback(async () => {
     try {
@@ -44,8 +53,12 @@ export default function LeavesPage({ user, employee, isManager, showToast }) {
       }
       if (isManager) setPendingLeaves(await api('/leaves/pending'));
       if (user?.role === 'HR') setHrTrackingLeaves(await api('/leaves/hr-tracking'));
+      if (canViewTeamLeaves) {
+        const ov = await api('/leaves/team-overview');
+        if (ov && Array.isArray(ov.employees)) setTeamOverview(ov);
+      }
     } catch {}
-  }, [employee, isManager, user]);
+  }, [employee, isManager, user, canViewTeamLeaves]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
@@ -94,14 +107,67 @@ export default function LeavesPage({ user, employee, isManager, showToast }) {
     setModalOpen(true);
   };
 
+  const teamDepts = Array.from(
+    new Set((teamOverview.employees || []).map(e => e.department_name).filter(Boolean))
+  ).sort();
+  const teamQuery = teamSearch.trim().toLowerCase();
+  const filteredTeamEmps = (teamOverview.employees || []).filter(e => {
+    if (teamDeptFilter && e.department_name !== teamDeptFilter) return false;
+    if (!teamQuery) return true;
+    return (
+      (e.employee_name || '').toLowerCase().includes(teamQuery) ||
+      (e.employee_code || '').toLowerCase().includes(teamQuery) ||
+      (e.department_name || '').toLowerCase().includes(teamQuery) ||
+      (e.designation_title || '').toLowerCase().includes(teamQuery)
+    );
+  });
+  const filteredTeamRecords = (teamOverview.leave_records || []).filter(r => {
+    if (teamDeptFilter && r.department_name !== teamDeptFilter) return false;
+    if (teamStatusFilter !== 'all') {
+      if (teamStatusFilter === 'pending') {
+        if (!String(r.status || '').startsWith('pending')) return false;
+      } else if (r.status !== teamStatusFilter) {
+        return false;
+      }
+    }
+    if (!teamQuery) return true;
+    return (
+      (r.employee_name || '').toLowerCase().includes(teamQuery) ||
+      (r.leave_type_name || '').toLowerCase().includes(teamQuery) ||
+      (r.department_name || '').toLowerCase().includes(teamQuery) ||
+      (r.reason || '').toLowerCase().includes(teamQuery)
+    );
+  });
+
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex items-center justify-between">
-        <div>
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-4">
           <h2 className="text-lg font-bold text-slate-900">Leaves</h2>
+          {canViewTeamLeaves && (
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setLeaveTab('my')}
+                className={`px-3.5 py-1.5 rounded-lg transition ${leaveTab === 'my' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                My Leaves
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeaveTab('team')}
+                className={`px-3.5 py-1.5 rounded-lg transition ${leaveTab === 'team' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                Employee Leaves
+              </button>
+            </div>
+          )}
         </div>
         <button onClick={() => { setFormError(''); setModalOpen(true); }} className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs">+ Apply Leave</button>
       </div>
+
+      {leaveTab === 'my' && (
+        <>
 
       {isManager && pendingLeaves.length > 0 && (
         <div className="bg-white rounded-2xl border border-amber-200 shadow-sm overflow-hidden">
@@ -318,6 +384,233 @@ export default function LeavesPage({ user, employee, isManager, showToast }) {
               ))}
             </div>
           )}
+        </div>
+      )}
+        </>
+      )}
+
+      {leaveTab === 'team' && canViewTeamLeaves && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setTeamSubView('balances')}
+                className={`px-3.5 py-1.5 rounded-xl font-semibold transition ${teamSubView === 'balances' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+              >
+                Balances &amp; Remaining
+              </button>
+              <button
+                type="button"
+                onClick={() => setTeamSubView('history')}
+                className={`px-3.5 py-1.5 rounded-xl font-semibold transition ${teamSubView === 'history' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+              >
+                Leaves Taken ({filteredTeamRecords.length})
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <input
+                type="text"
+                placeholder="Search employee or leave type..."
+                value={teamSearch}
+                onChange={e => setTeamSearch(e.target.value)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 w-56"
+              />
+              {teamDepts.length > 0 && (
+                <select
+                  value={teamDeptFilter}
+                  onChange={e => setTeamDeptFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
+                >
+                  <option value="">All Departments</option>
+                  {teamDepts.map(d => <option key={d} value={d}>{d}</option>)}
+                </select>
+              )}
+              {teamSubView === 'history' && (
+                <select
+                  value={teamStatusFilter}
+                  onChange={e => setTeamStatusFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-slate-700"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="approved">Approved</option>
+                  <option value="pending">Pending</option>
+                  <option value="rejected">Rejected</option>
+                </select>
+              )}
+            </div>
+          </div>
+
+          {teamSubView === 'balances' && (
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+                <span className="font-bold text-slate-900 text-sm">Employee Leave Balances</span>
+                <span className="text-xs text-slate-400">{filteredTeamEmps.length} Employee{filteredTeamEmps.length === 1 ? '' : 's'}</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs text-slate-700">
+                  <thead className="bg-slate-50 uppercase text-slate-400 font-semibold border-b border-slate-100">
+                    <tr>
+                      <th className="px-5 py-3">Employee</th>
+                      <th className="px-5 py-3">Department</th>
+                      <th className="px-5 py-3">Quota</th>
+                      <th className="px-5 py-3">Taken</th>
+                      <th className="px-5 py-3">Remaining</th>
+                      <th className="px-5 py-3">Pending</th>
+                      <th className="px-5 py-3">Unpaid</th>
+                      <th className="px-5 py-3 text-right">Leaves</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredTeamEmps.length === 0 ? (
+                      <tr><td colSpan="8" className="text-center py-8 text-slate-400">No employees found in your scope.</td></tr>
+                    ) : filteredTeamEmps.map(empRow => (
+                      <tr key={empRow.employee_id} className="hover:bg-slate-50/70">
+                        <td className="px-5 py-3">
+                          <div className="font-bold text-slate-900">{empRow.employee_name}</div>
+                          <div className="text-[11px] text-slate-400">{empRow.designation_title || empRow.role} · {empRow.employee_code}</div>
+                        </td>
+                        <td className="px-5 py-3">{empRow.department_name || '—'}</td>
+                        <td className="px-5 py-3 font-semibold">{formatLeaveDays(empRow.annual_quota)}</td>
+                        <td className="px-5 py-3 font-semibold text-rose-700">{formatLeaveDays(empRow.consumed_days)}</td>
+                        <td className="px-5 py-3 font-bold text-teal-700">
+                          {formatLeaveDays(empRow.available_days)}
+                          {empRow.is_accrual && empRow.remaining_days !== empRow.available_days && (
+                            <span className="block text-[10px] font-medium text-slate-400">of {formatLeaveDays(empRow.remaining_days)} yr left</span>
+                          )}
+                        </td>
+                        <td className="px-5 py-3 font-medium text-amber-700">{formatLeaveDays(empRow.pending_days)}</td>
+                        <td className="px-5 py-3 text-slate-600">{formatLeaveDays(empRow.unpaid_consumed)}</td>
+                        <td className="px-5 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedEmpLeaves(empRow)}
+                            className="px-3 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold transition"
+                          >
+                            View ({empRow.total_requests || 0})
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {teamSubView === 'history' && (
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-100 font-bold text-slate-900 text-sm">Employee Leave History</div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs text-slate-700">
+                  <thead className="bg-slate-50 uppercase text-slate-400 font-semibold border-b border-slate-100">
+                    <tr>
+                      <th className="px-5 py-3">Employee</th>
+                      <th className="px-5 py-3">Department</th>
+                      <th className="px-5 py-3">Leave Type</th>
+                      <th className="px-5 py-3">Dates</th>
+                      <th className="px-5 py-3">Days</th>
+                      <th className="px-5 py-3">Reason</th>
+                      <th className="px-5 py-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredTeamRecords.length === 0 ? (
+                      <tr><td colSpan="7" className="text-center py-8 text-slate-400">No leave records found.</td></tr>
+                    ) : filteredTeamRecords.map(rec => (
+                      <tr key={rec.id} className="hover:bg-slate-50/70">
+                        <td className="px-5 py-3">
+                          <div className="font-bold text-slate-900">{rec.employee_name}</div>
+                          <div className="text-[11px] text-slate-400">{rec.designation_title || rec.employee_code}</div>
+                        </td>
+                        <td className="px-5 py-3">{rec.department_name || '—'}</td>
+                        <td className="px-5 py-3 font-semibold text-indigo-700">{rec.leave_type_name}</td>
+                        <td className="px-5 py-3 font-medium text-slate-900">{rec.start_date} → {rec.end_date}</td>
+                        <td className="px-5 py-3 font-semibold">{formatLeaveDays(rec.days)}</td>
+                        <td className="px-5 py-3">{rec.reason}</td>
+                        <td className="px-5 py-3">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${statusPillClass(rec.status)}`}>
+                            {formatStatusLabel(rec.status)}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {selectedEmpLeaves && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">{selectedEmpLeaves.employee_name}</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {selectedEmpLeaves.designation_title || selectedEmpLeaves.role}
+                  {selectedEmpLeaves.department_name ? ` · ${selectedEmpLeaves.department_name}` : ''}
+                </p>
+              </div>
+              <button type="button" onClick={() => setSelectedEmpLeaves(null)} className="text-slate-400 hover:text-slate-600 text-sm font-bold px-2 py-1">✕</button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-teal-50/70 border border-teal-100">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-teal-700">Remaining</div>
+                <div className="text-sm font-extrabold text-slate-900 mt-0.5">{formatLeaveDays(selectedEmpLeaves.available_days)}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-100">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-rose-700">Taken</div>
+                <div className="text-sm font-extrabold text-slate-900 mt-0.5">{formatLeaveDays(selectedEmpLeaves.consumed_days)}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Annual Quota</div>
+                <div className="text-sm font-bold text-slate-900 mt-0.5">{formatLeaveDays(selectedEmpLeaves.annual_quota)}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-100">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-amber-700">Pending</div>
+                <div className="text-sm font-bold text-amber-900 mt-0.5">{formatLeaveDays(selectedEmpLeaves.pending_days)}</div>
+              </div>
+            </div>
+
+            <div className="overflow-y-auto border border-slate-200 rounded-2xl flex-1">
+              <table className="w-full text-left text-xs text-slate-700">
+                <thead className="bg-slate-50 uppercase text-slate-400 font-semibold border-b border-slate-100 sticky top-0">
+                  <tr>
+                    <th className="px-4 py-2.5">Type</th>
+                    <th className="px-4 py-2.5">Dates</th>
+                    <th className="px-4 py-2.5">Days</th>
+                    <th className="px-4 py-2.5">Reason</th>
+                    <th className="px-4 py-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(selectedEmpLeaves.leaves || []).length === 0 ? (
+                    <tr><td colSpan="5" className="text-center py-8 text-slate-400">No leaves applied yet.</td></tr>
+                  ) : selectedEmpLeaves.leaves.map(l => (
+                    <tr key={l.id}>
+                      <td className="px-4 py-2.5 font-semibold text-indigo-700">{l.leave_type_name}</td>
+                      <td className="px-4 py-2.5 font-medium text-slate-900">{l.start_date} → {l.end_date}</td>
+                      <td className="px-4 py-2.5">{formatLeaveDays(l.days)}</td>
+                      <td className="px-4 py-2.5">{l.reason}</td>
+                      <td className="px-4 py-2.5">
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${statusPillClass(l.status)}`}>
+                          {formatStatusLabel(l.status)}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end">
+              <button type="button" onClick={() => setSelectedEmpLeaves(null)} className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs">Close</button>
+            </div>
+          </div>
         </div>
       )}
 

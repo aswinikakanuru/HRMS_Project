@@ -1,8 +1,11 @@
+import os
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlmodel import Session, select
 
+from config import UPLOAD_DIR
 from database import get_session
 from dependencies.auth import get_current_employee, get_current_user
 from models.department import Department
@@ -17,6 +20,11 @@ router = APIRouter(prefix="/helpdesk", tags=["Help Desk"])
 
 VALID_STATUSES = {"open", "in_progress", "resolved", "closed"}
 VALID_PRIORITIES = {"Low", "Medium", "High", "Urgent"}
+HELPDESK_UPLOAD_DIR = os.path.join(UPLOAD_DIR, "helpdesk")
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+ALLOWED_ATTACHMENT_EXTS = {
+    "pdf", "png", "jpg", "jpeg", "webp", "txt", "log", "csv", "doc", "docx", "xlsx",
+}
 
 HELPDESK_CATALOG = [
     {
@@ -248,6 +256,8 @@ def _format_ticket(session: Session, t: HelpDeskTicket) -> HelpDeskResponse:
         subject=t.subject,
         description=t.description,
         status=t.status,
+        attachment_url=getattr(t, "attachment_url", None),
+        attachment_filename=getattr(t, "attachment_filename", None),
         resolution_notes=t.resolution_notes,
         updated_by_name=t.updated_by_name,
         created_at=t.created_at,
@@ -296,6 +306,37 @@ def get_helpdesk_categories(
     return catalog_out
 
 
+@router.post("/upload-attachment")
+async def upload_ticket_attachment(
+    file: UploadFile = File(...),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    """Upload an optional attachment (screenshot, PDF, log, etc.) for a Help Desk ticket."""
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty attachment file")
+    if len(file_bytes) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Attachment size must be 10 MB or less")
+
+    orig_name = os.path.basename(file.filename or "attachment")
+    raw_ext = os.path.splitext(orig_name)[1].lstrip(".").lower()
+    if raw_ext not in ALLOWED_ATTACHMENT_EXTS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported file type. Allowed: PNG, JPG, WEBP, PDF, TXT, LOG, CSV, DOC, DOCX, XLSX.",
+        )
+
+    os.makedirs(HELPDESK_UPLOAD_DIR, exist_ok=True)
+    saved_name = f"hd_{current_emp.id}_{uuid.uuid4().hex[:10]}.{raw_ext}"
+    with open(os.path.join(HELPDESK_UPLOAD_DIR, saved_name), "wb") as f:
+        f.write(file_bytes)
+
+    return {
+        "attachment_url": f"/static/uploads/helpdesk/{saved_name}",
+        "attachment_filename": orig_name,
+    }
+
+
 @router.post("/", response_model=HelpDeskResponse, status_code=status.HTTP_201_CREATED)
 def raise_ticket(
     data: HelpDeskCreate,
@@ -305,6 +346,22 @@ def raise_ticket(
     priority = data.priority if data.priority in VALID_PRIORITIES else "Medium"
     clean_category = data.category.strip()
     clean_issue = data.issue_type.strip() if data.issue_type and data.issue_type.strip() else None
+    clean_subject = (data.subject or "").strip()
+    if not clean_subject:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ticket title is required")
+    clean_desc = (data.description or "").strip()
+    if not clean_desc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Ticket description is required")
+
+    att_url = data.attachment_url.strip() if data.attachment_url and data.attachment_url.strip() else None
+    if att_url and not att_url.startswith("/static/uploads/helpdesk/"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid attachment path")
+    att_name = (
+        os.path.basename(data.attachment_filename.strip())
+        if data.attachment_filename and data.attachment_filename.strip()
+        else None
+    )
+
     target_team = _resolve_target_team(clean_category, clean_issue)
     recipients, assigned_emp_id, assigned_name, assigned_email = _resolve_recipients(session, target_team, current_emp)
 
@@ -319,8 +376,10 @@ def raise_ticket(
         assigned_to_name=assigned_name,
         assigned_to_email=assigned_email,
         priority=priority,
-        subject=data.subject.strip(),
-        description=data.description.strip(),
+        subject=clean_subject,
+        description=clean_desc,
+        attachment_url=att_url,
+        attachment_filename=att_name,
         status="open",
         created_at=now_utc,
         updated_at=now_utc,

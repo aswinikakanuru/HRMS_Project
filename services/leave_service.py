@@ -18,6 +18,8 @@ from services.approval_service import (
     filter_pending_for_reviewer,
     get_employee_user,
     get_initial_approval_state,
+    get_visible_employee_ids,
+    is_ceo_user,
     notify_initial_approvers,
     process_tier_review,
 )
@@ -549,3 +551,178 @@ def review_leave(
     session.commit()
     session.refresh(approval)
     return approval
+
+
+def get_team_leaves_overview(
+    session: Session,
+    current_user: User,
+    current_emp: Optional[Employee],
+) -> dict:
+    """
+    Allow Reporting Managers, HR, and Leadership to view leaves taken and
+    remaining balances for employees in their scope:
+    - HR / CEO / CGO: All company employees (excluding self)
+    - Reporting Manager / Director: Strictly their reporting employees
+    """
+    all_emps = session.exec(select(Employee).order_by(Employee.firstname, Employee.lastname)).all()
+    emp_by_id = {e.id: e for e in all_emps}
+    user_map = {u.id: u for u in session.exec(select(User)).all()}
+    dept_map = {d.id: d.name for d in session.exec(select(Department)).all()}
+    desig_map = {d.id: d.title for d in session.exec(select(Designation)).all()}
+
+    is_cgo = False
+    if current_user.role == "Leadership":
+        lt = (current_user.leadership_title or "").lower()
+        is_cgo = "cgo" in lt or "chief growth" in lt
+
+    if current_user.role == "HR" or is_ceo_user(current_user) or is_cgo:
+        scoped_emps = [
+            e for e in all_emps
+            if (not current_emp or e.id != current_emp.id)
+        ]
+    else:
+        visible_ids = get_visible_employee_ids(session, current_user, current_emp)
+        if visible_ids is None:
+            scoped_emps = [e for e in all_emps if (not current_emp or e.id != current_emp.id)]
+        else:
+            vis_set = set(visible_ids) - ({current_emp.id} if current_emp else set())
+            scoped_emps = [e for e in all_emps if e.id in vis_set]
+
+    if not scoped_emps:
+        return {"employees": [], "leave_records": []}
+
+    scoped_ids = [e.id for e in scoped_emps if e.id is not None]
+    leave_types = get_active_leave_types(session)
+    lt_map = {lt.id: lt for lt in leave_types if lt.id is not None}
+    pool_type_ids = {
+        lt.id for lt in leave_types
+        if lt.id is not None and (lt.name or "").strip().lower() not in SEPARATE_LEAVE_KEYS
+    }
+    unpaid_lt = next((lt for lt in leave_types if (lt.name or "").strip().lower() == "unpaid leave"), None)
+
+    all_leaves = session.exec(
+        select(LeaveRequest)
+        .where(LeaveRequest.employee_id.in_(scoped_ids))
+        .order_by(LeaveRequest.applied_at.desc())
+    ).all()
+
+    leaves_by_emp: dict[int, list[LeaveRequest]] = {}
+    for lr in all_leaves:
+        leaves_by_emp.setdefault(lr.employee_id, []).append(lr)
+
+    today_ist = datetime.now(IST).date()
+    employee_summaries: list[dict] = []
+    leave_records: list[dict] = []
+
+    for emp_obj in scoped_emps:
+        u = user_map.get(emp_obj.user_id) if emp_obj.user_id else None
+        desig_title = desig_map.get(emp_obj.designation_id) if emp_obj.designation_id else None
+        dept_name = dept_map.get(emp_obj.department_id) if emp_obj.department_id else None
+        mgr_obj = emp_by_id.get(emp_obj.manager_id) if emp_obj.manager_id else None
+        mgr_name = f"{mgr_obj.firstname} {mgr_obj.lastname}".strip() if mgr_obj else None
+        emp_name = f"{emp_obj.firstname} {emp_obj.lastname}".strip()
+
+        emp_leaves = leaves_by_emp.get(emp_obj.id, [])
+        pool_approved = [
+            l for l in emp_leaves
+            if l.status == "approved" and (not pool_type_ids or l.leave_type_id in pool_type_ids)
+        ]
+        pool_pending = [
+            l for l in emp_leaves
+            if l.status in ("pending_manager", "pending_hr", "pending_leadership")
+            and (not pool_type_ids or l.leave_type_id in pool_type_ids)
+        ]
+        pool_pending_days = sum((l.end_date - l.start_date).days + 1 for l in pool_pending)
+
+        # Inline policy resolution using preloaded maps
+        emp_status = (getattr(emp_obj, "employee_status", None) or "active").strip().lower()
+        desig_lower = (desig_title or "").strip().lower()
+        role_val = u.role if u else "Employee"
+        if getattr(emp_obj, "is_notice_period", False) or emp_status in {"notice", "notice_period", "on notice"}:
+            policy = {
+                "quota": NOTICE_PERIOD_QUOTA,
+                "is_notice_period": True,
+                "notice_start_date": getattr(emp_obj, "notice_start_date", None),
+                "policy_label": f"Notice Period ({NOTICE_PERIOD_MONTHS} Months · 5 Days)",
+            }
+        elif "intern" in desig_lower or emp_status == "intern":
+            policy = {
+                "quota": INTERN_POOL_QUOTA,
+                "is_notice_period": False,
+                "notice_start_date": None,
+                "policy_label": "Intern (10 Days/Year)",
+            }
+        elif role_val in {"Manager", "Leadership"}:
+            policy = {
+                "quota": MANAGER_POOL_QUOTA,
+                "is_notice_period": False,
+                "notice_start_date": None,
+                "policy_label": f"{role_val} (18 Days/Year)",
+            }
+        else:
+            policy = {
+                "quota": EMPLOYEE_POOL_QUOTA,
+                "is_notice_period": False,
+                "notice_start_date": None,
+                "policy_label": f"{role_val} (15 Days/Year)",
+            }
+
+        stats = _compute_annual_pool_stats(policy, emp_obj.joining_date, today_ist, pool_approved)
+
+        unpaid_quota = unpaid_lt.annual_quota if unpaid_lt else 10
+        unpaid_consumed = sum(
+            (l.end_date - l.start_date).days + 1
+            for l in emp_leaves
+            if unpaid_lt and l.leave_type_id == unpaid_lt.id and l.status == "approved"
+        )
+        unpaid_available = max(0, unpaid_quota - unpaid_consumed)
+
+        formatted_emp_leaves: list[dict] = []
+        for lr in emp_leaves:
+            lt_obj = lt_map.get(lr.leave_type_id) or session.get(LeaveType, lr.leave_type_id)
+            days_cnt = (lr.end_date - lr.start_date).days + 1
+            rec = {
+                "id": lr.id,
+                "employee_id": emp_obj.id,
+                "employee_code": emp_obj.employee_code,
+                "employee_name": emp_name,
+                "department_name": dept_name,
+                "designation_title": desig_title,
+                "leave_type_name": lt_obj.name if lt_obj else "Leave",
+                "start_date": lr.start_date.isoformat(),
+                "end_date": lr.end_date.isoformat(),
+                "days": days_cnt,
+                "reason": lr.reason,
+                "status": lr.status,
+                "applied_at": lr.applied_at.isoformat() if lr.applied_at else None,
+            }
+            formatted_emp_leaves.append(rec)
+            leave_records.append(rec)
+
+        employee_summaries.append({
+            "employee_id": emp_obj.id,
+            "employee_code": emp_obj.employee_code,
+            "employee_name": emp_name,
+            "role": role_val,
+            "department_name": dept_name,
+            "designation_title": desig_title,
+            "manager_name": mgr_name,
+            "is_notice_period": bool(getattr(emp_obj, "is_notice_period", False)),
+            "annual_quota": stats["annual_quota"],
+            "accrued_so_far": stats["accrued_so_far"],
+            "consumed_days": stats["consumed_days"],
+            "available_days": stats["available_days"],
+            "remaining_days": stats["remaining_days"],
+            "pending_days": pool_pending_days,
+            "unpaid_consumed": unpaid_consumed,
+            "unpaid_available": unpaid_available,
+            "is_accrual": stats["is_accrual"],
+            "total_requests": len(formatted_emp_leaves),
+            "leaves": formatted_emp_leaves,
+        })
+
+    leave_records.sort(key=lambda r: r.get("applied_at") or "", reverse=True)
+    return {
+        "employees": employee_summaries,
+        "leave_records": leave_records,
+    }
