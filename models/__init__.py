@@ -15,7 +15,12 @@ from models.overtime_request import OvertimeRequest
 from models.helpdesk import HelpDeskTicket
 from models.document import EmployeeDocument
 from models.engage import EngageLike, EngagePollOption, EngagePollVote, EngagePost
-from models.performance import PerformanceFeedback, PerformanceGoal, PerformanceReview
+from models.performance import (
+    PerformanceFeedback,
+    PerformanceGoal,
+    PerformanceMeeting,
+    PerformanceReview,
+)
 
 __all__ = [
     "User",
@@ -41,4 +46,5 @@ __all__ = [
     "PerformanceGoal",
     "PerformanceReview",
     "PerformanceFeedback",
+    "PerformanceMeeting",
 ]

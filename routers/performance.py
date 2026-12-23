@@ -8,7 +8,12 @@ from dependencies.auth import get_current_employee, get_current_user
 from models.department import Department
 from models.employee import Employee
 from models.notification import Notification
-from models.performance import PerformanceFeedback, PerformanceGoal, PerformanceReview
+from models.performance import (
+    PerformanceFeedback,
+    PerformanceGoal,
+    PerformanceMeeting,
+    PerformanceReview,
+)
 from models.user import User
 from schemas.performance import (
     FeedbackCreate,
@@ -17,6 +22,9 @@ from schemas.performance import (
     GoalResponse,
     GoalUpdate,
     ManagerReviewEvaluate,
+    MeetingCreate,
+    MeetingResponse,
+    MeetingUpdate,
     PerformanceSummaryResponse,
     ReviewResponse,
     SelfReviewSubmit,
@@ -27,6 +35,9 @@ router = APIRouter(prefix="/performance", tags=["Performance & Appraisals"])
 ALLOWED_GOAL_CATEGORIES = {"Goal", "KPI", "Skill Development", "Project Delivery"}
 ALLOWED_GOAL_STATUSES = {"not_started", "on_track", "needs_attention", "completed"}
 ALLOWED_FEEDBACK_TYPES = {"Appreciation", "Coaching", "Growth Suggestion"}
+ALLOWED_MEETING_TYPES = {"Weekly Sync", "Goal Check-in", "Mentorship", "Review Follow-up"}
+ALLOWED_MEETING_MODES = {"In Person", "Online Meeting"}
+ALLOWED_MEETING_STATUSES = {"upcoming", "pending", "completed", "cancelled"}
 ELEVATED_ROLES = {"Admin", "HR", "Leadership"}
 RATING_LABELS = {
     5: "Outstanding (5/5)",
@@ -596,3 +607,174 @@ def list_performance_teammates(
             "can_manage": (e.id == current_emp.id) or (current_user.role in ELEVATED_ROLES) or (e.id in team_ids),
         })
     return out
+
+
+def _format_meeting(session: Session, m: PerformanceMeeting) -> MeetingResponse:
+    org_emp = session.get(Employee, m.organizer_employee_id)
+    part_emp = session.get(Employee, m.participant_employee_id)
+    return MeetingResponse(
+        id=m.id,
+        organizer_employee_id=m.organizer_employee_id,
+        organizer_name=_full_name(org_emp),
+        organizer_code=org_emp.employee_code if org_emp else "",
+        participant_employee_id=m.participant_employee_id,
+        participant_name=_full_name(part_emp),
+        participant_code=part_emp.employee_code if part_emp else "",
+        title=m.title,
+        meeting_type=m.meeting_type,
+        meeting_mode=getattr(m, "meeting_mode", None) or "In Person",
+        meeting_date=m.meeting_date,
+        meeting_time=m.meeting_time,
+        end_time=getattr(m, "end_time", None) or "12:00",
+        agenda=m.agenda,
+        notes=m.notes,
+        status=m.status,
+        created_at=m.created_at,
+        updated_at=m.updated_at,
+    )
+
+
+@router.get("/meetings", response_model=list[MeetingResponse])
+def list_meetings(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    q: Optional[str] = Query(default=None),
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    query = select(PerformanceMeeting)
+    if current_user.role not in ELEVATED_ROLES:
+        team_ids = _team_employee_ids(session, current_user, current_emp)
+        allowed_ids = team_ids | {current_emp.id}
+        query = query.where(
+            PerformanceMeeting.organizer_employee_id.in_(allowed_ids)
+            | PerformanceMeeting.participant_employee_id.in_(allowed_ids)
+        )
+    if status_filter and status_filter in ALLOWED_MEETING_STATUSES:
+        query = query.where(PerformanceMeeting.status == status_filter)
+
+    rows = session.exec(
+        query.order_by(PerformanceMeeting.meeting_date.asc(), PerformanceMeeting.meeting_time.asc(), PerformanceMeeting.id.desc())
+    ).all()
+    formatted = [_format_meeting(session, m) for m in rows]
+    if q and q.strip():
+        term = q.strip().lower()
+        formatted = [
+            item for item in formatted
+            if term in item.title.lower()
+            or term in item.meeting_type.lower()
+            or term in item.organizer_name.lower()
+            or term in item.participant_name.lower()
+            or term in (item.agenda or "").lower()
+        ]
+    return formatted
+
+
+@router.post("/meetings", response_model=MeetingResponse, status_code=status.HTTP_201_CREATED)
+def schedule_meeting(
+    payload: MeetingCreate,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    if payload.participant_employee_id == current_emp.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please select another teammate or manager for a 1:1 meeting.")
+
+    participant = session.get(Employee, payload.participant_employee_id)
+    if not participant or participant.employee_status != "active":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Participant employee not found.")
+
+    m_type = payload.meeting_type if payload.meeting_type in ALLOWED_MEETING_TYPES else "Weekly Sync"
+    m_mode = payload.meeting_mode if payload.meeting_mode in ALLOWED_MEETING_MODES else "In Person"
+    now_utc = datetime.now(timezone.utc)
+    meeting = PerformanceMeeting(
+        organizer_employee_id=current_emp.id,
+        participant_employee_id=participant.id,
+        title=payload.title.strip(),
+        meeting_type=m_type,
+        meeting_mode=m_mode,
+        meeting_date=payload.meeting_date,
+        meeting_time=(payload.meeting_time or "11:00").strip(),
+        end_time=(payload.end_time or "12:00").strip(),
+        agenda=payload.agenda.strip() if payload.agenda and payload.agenda.strip() else None,
+        status="upcoming",
+        created_at=now_utc,
+        updated_at=now_utc,
+    )
+    session.add(meeting)
+    session.commit()
+    session.refresh(meeting)
+
+    if participant.user_id and participant.user_id != current_user.id:
+        session.add(
+            Notification(
+                user_id=participant.user_id,
+                title=f"New 1:1 Meeting: {meeting.title}",
+                message=f"{_full_name(current_emp, current_user)} scheduled a {m_type} on {meeting.meeting_date} at {meeting.meeting_time}.",
+            )
+        )
+        session.commit()
+
+    return _format_meeting(session, meeting)
+
+
+@router.patch("/meetings/{meeting_id}", response_model=MeetingResponse)
+def update_meeting(
+    meeting_id: int,
+    payload: MeetingUpdate,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    meeting = session.get(PerformanceMeeting, meeting_id)
+    if not meeting:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="1:1 meeting not found.")
+
+    is_involved = current_emp.id in {meeting.organizer_employee_id, meeting.participant_employee_id}
+    is_manager_of_involved = (
+        _can_manage_target(session, current_user, current_emp, meeting.organizer_employee_id)
+        or _can_manage_target(session, current_user, current_emp, meeting.participant_employee_id)
+    )
+    if not is_involved and not is_manager_of_involved:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not permitted to update this 1:1 meeting.")
+
+    if payload.status is not None:
+        if payload.status not in ALLOWED_MEETING_STATUSES:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid meeting status.")
+        meeting.status = payload.status
+    if payload.notes is not None:
+        meeting.notes = payload.notes.strip() or None
+    if payload.agenda is not None:
+        meeting.agenda = payload.agenda.strip() or None
+    if payload.meeting_mode is not None and payload.meeting_mode in ALLOWED_MEETING_MODES:
+        meeting.meeting_mode = payload.meeting_mode
+    if payload.meeting_date is not None:
+        meeting.meeting_date = payload.meeting_date
+    if payload.meeting_time is not None:
+        meeting.meeting_time = payload.meeting_time.strip() or meeting.meeting_time
+    if payload.end_time is not None:
+        meeting.end_time = payload.end_time.strip() or meeting.end_time
+
+    meeting.updated_at = datetime.now(timezone.utc)
+    session.add(meeting)
+    session.commit()
+    session.refresh(meeting)
+    return _format_meeting(session, meeting)
+
+
+@router.delete("/meetings/{meeting_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_meeting(
+    meeting_id: int,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    meeting = session.get(PerformanceMeeting, meeting_id)
+    if not meeting:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="1:1 meeting not found.")
+
+    if meeting.organizer_employee_id != current_emp.id and current_user.role not in ELEVATED_ROLES:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the organizer or HR/Admin can delete this meeting.")
+
+    session.delete(meeting)
+    session.commit()

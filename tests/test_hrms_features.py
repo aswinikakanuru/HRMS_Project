@@ -36,6 +36,7 @@ from models import (
     OvertimeRequest,
     PerformanceFeedback,
     PerformanceGoal,
+    PerformanceMeeting,
     PerformanceReview,
     RegularisationRequest,
     Shift,
@@ -938,10 +939,22 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert st_me_ref == 200 and me_ref_res["id"] == mgr2["user_id"], me_ref_res
         print("[PASS] Silent session refresh (/auth/refresh) verified")
 
-        # Dashboard Engage: Post, Poll (with voting), Praise & Like
-        st_post, post_res = _req(base_url, "POST", "/engage/posts", {"post_type": "post", "content": f"Welcome team {rand_tag}!"}, headers=h_emp1)
-        assert st_post == 201 and post_res["post_type"] == "post", post_res
+        # Dashboard Engage: Post (Announcements with type & draft/active status), Poll (with voting), Praise & Like
+        st_post, post_res = _req(base_url, "POST", "/engage/posts", {
+            "post_type": "post",
+            "title": f"Release Note {rand_tag}",
+            "announcement_type": "Company News",
+            "status": "draft",
+            "content": f"Welcome team {rand_tag}!",
+        }, headers=h_emp1)
+        assert st_post == 201 and post_res["post_type"] == "post" and post_res["status"] == "draft" and post_res["announcement_type"] == "Company News", post_res
         temp_engage_ids.append(post_res["id"])
+        # Draft is visible to author (emp1) but hidden from unrelated peer (mgr2) until published
+        assert any(p["id"] == post_res["id"] for p in _req(base_url, "GET", "/engage/feed?post_type=post", headers=h_emp1)[1])
+        assert all(p["id"] != post_res["id"] for p in _req(base_url, "GET", "/engage/feed?post_type=post", headers=h_mgr2)[1])
+        st_pub, pub_res = _req(base_url, "PATCH", f"/engage/posts/{post_res['id']}", {"status": "active"}, headers=h_emp1)
+        assert st_pub == 200 and pub_res["status"] == "active", pub_res
+        assert any(p["id"] == post_res["id"] for p in _req(base_url, "GET", "/engage/feed?post_type=post", headers=h_mgr2)[1])
 
         st_poll, poll_res = _req(base_url, "POST", "/engage/posts", {"post_type": "poll", "content": f"Preferred Work Mode {rand_tag}?", "options": ["On-site", "Hybrid", "Remote"]}, headers=h_hr)
         assert st_poll == 201 and len(poll_res["options"]) == 3, poll_res
@@ -1080,6 +1093,29 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert st_dep_g == 200 and any(g["id"] == g1_res["id"] for g in dep_g), dep_g
         st_comp_g, comp_g = _req(base_url, "GET", "/performance/goals?scope=company", headers=h_emp1)
         assert st_comp_g == 200 and any(g["id"] == g1_res["id"] for g in comp_g), comp_g
+
+        # 1:1 Meetings: schedule, list, update status & notes, and delete
+        st_m1, m1_res = _req(base_url, "POST", "/performance/meetings", {
+            "participant_employee_id": mgr1["emp_id"],
+            "title": f"Weekly Mentorship Sync {rand_tag}",
+            "meeting_type": "Weekly Sync",
+            "meeting_mode": "Online Meeting",
+            "meeting_date": (date.today() + timedelta(days=3)).isoformat(),
+            "meeting_time": "11:30",
+            "end_time": "12:30",
+            "agenda": "Review sprint tasks and learning progress",
+        }, headers=h_emp1)
+        assert st_m1 == 201 and m1_res["status"] == "upcoming" and m1_res["meeting_mode"] == "Online Meeting" and m1_res["end_time"] == "12:30" and m1_res["participant_employee_id"] == mgr1["emp_id"], m1_res
+        _, emp1_meetings = _req(base_url, "GET", "/performance/meetings", headers=h_emp1)
+        assert any(m["id"] == m1_res["id"] for m in emp1_meetings)
+        # Unrelated manager mgr2 cannot modify meeting between emp1 & mgr1
+        assert _req(base_url, "PATCH", f"/performance/meetings/{m1_res['id']}", {"status": "completed"}, headers=h_mgr2)[0] == 403
+        st_m_upd, m_upd = _req(base_url, "PATCH", f"/performance/meetings/{m1_res['id']}", {
+            "status": "completed",
+            "notes": "Aligned on Q4 API deliverables",
+        }, headers=h_mgr1)
+        assert st_m_upd == 200 and m_upd["status"] == "completed" and "Aligned" in (m_upd.get("notes") or ""), m_upd
+        assert _req(base_url, "DELETE", f"/performance/meetings/{m1_res['id']}", headers=h_emp1)[0] == 204
 
         # Inbox Auto-Read: opening a notification via GET /notifications/{id} marks it read and drops unread count
         _, emp1_unread_before = _req(base_url, "GET", "/notifications/?unread_only=true", headers=h_emp1)
@@ -1328,6 +1364,10 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Create Poll" in engage_tab_section
         assert "Send Praise" in engage_tab_section
         assert "Publish Post" in engage_tab_section
+        assert "Save Draft" in engage_tab_section
+        assert "Announcement Type" in engage_tab_section
+        assert "Date Range" in engage_tab_section
+        assert "Drafts" in engage_tab_section
         assert "/dashboard/celebrations" in html
         assert "Documents" in html
         assert "/employees/me/documents" in html
@@ -1390,7 +1430,7 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert layout_src.index("path: '/holidays'") < layout_src.index("path: '/organization'")
         assert "Employee Directory" in html
         assert "Organization Tree" in html
-        assert "Select All" not in html
+        assert "Select All" not in src_map["pages/OrganizationPage.jsx"]
         assert "All Departments" in html
         assert "All Work Modes" in html
         assert "inline-flex items-start justify-center gap-8 min-w-full" in html
@@ -1460,6 +1500,21 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Unread (" not in notif_tab_section
         assert ">Unread<" not in notif_tab_section
         assert "bg-rose-500 text-white" in notif_tab_section
+        perf_src = src_map["pages/PerformancePage.jsx"]
+        assert "1:1 meetings" in perf_src
+        assert "Schedule meeting" in perf_src
+        assert "Schedule 1:1 meeting" not in perf_src
+        assert "Search meeting types..." in perf_src
+        assert "Select All" in perf_src
+        assert "Upcoming Meetings" in perf_src and "Pending Meetings" in perf_src and "Completed Meetings" in perf_src
+        assert "Schedule Meeting" in perf_src
+        assert "Meeting title is required" in perf_src
+        assert "In Person" in perf_src and "Online Meeting" in perf_src
+        assert "Meeting Agenda" in perf_src and "Career Development Discussion" in perf_src
+        assert "UPCOMING MEETINGS" in perf_src
+        assert "PENDING MEETINGS" in perf_src
+        assert "COMPLETED MEETINGS" in perf_src
+        assert "/performance/meetings" in perf_src
         assert "bg-rose-500 text-white" in layout_src.split("title=\"Notifications\"")[1].split("</button>")[0]
         assert "Delete notification" in notif_tab_section
         assert "Clear All" in notif_tab_section
@@ -1496,6 +1551,9 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
             for pf in s.exec(select(PerformanceFeedback)).all():
                 if pf.to_employee_id in emp_id_set or pf.from_user_id in user_id_set:
                     s.delete(pf)
+            for pm in s.exec(select(PerformanceMeeting)).all():
+                if pm.organizer_employee_id in emp_id_set or pm.participant_employee_id in emp_id_set:
+                    s.delete(pm)
             for n in s.exec(select(Notification)).all():
                 if n.user_id in user_id_set or n.id not in pre_existing_notif_ids:
                     s.delete(n)

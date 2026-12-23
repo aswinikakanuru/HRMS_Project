@@ -2,12 +2,27 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import Avatar from '../components/Avatar';
 
+const ANNOUNCEMENT_TYPES = [
+  'General',
+  'Company News',
+  'Policy Update',
+  'Event',
+  'IT / System Notice',
+  'Holiday / Celebration',
+];
+
 export default function EngagePage({ user, employee, showToast }) {
   const [subTab, setSubTab] = useState('post'); // post (Announcements) | poll | praise | article
+  const [annViewTab, setAnnViewTab] = useState('active'); // active | draft | all
+  const [dateRangeFilter, setDateRangeFilter] = useState('all');
+  const [annTypeFilter, setAnnTypeFilter] = useState('all');
+  const [annStatusFilter, setAnnStatusFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [feed, setFeed] = useState([]);
   const [orgPeople, setOrgPeople] = useState([]);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [title, setTitle] = useState('');
+  const [announcementType, setAnnouncementType] = useState('General');
   const [content, setContent] = useState('');
   const [pollOptions, setPollOptions] = useState(['', '']);
   const [praiseRecipientId, setPraiseRecipientId] = useState('');
@@ -29,11 +44,17 @@ export default function EngagePage({ user, employee, showToast }) {
     loadEngage(subTab);
   }, [subTab, loadEngage]);
 
-  const handleCreate = async (e) => {
-    e.preventDefault();
+  const submitPost = async (targetStatus = 'active') => {
     if (!content.trim()) return showToast('Please enter content', 'error');
-    const payload = { post_type: subTab, content: content.trim() };
-    if (subTab === 'poll') {
+    const payload = {
+      post_type: subTab,
+      content: content.trim(),
+      status: targetStatus,
+    };
+    if (subTab === 'post') {
+      if (title.trim()) payload.title = title.trim();
+      payload.announcement_type = announcementType;
+    } else if (subTab === 'poll') {
       const cleanOpts = pollOptions.map(o => o.trim()).filter(Boolean);
       if (cleanOpts.length < 2) return showToast('Please enter at least 2 poll options', 'error');
       payload.options = cleanOpts;
@@ -45,16 +66,39 @@ export default function EngagePage({ user, employee, showToast }) {
     setPosting(true);
     try {
       await api('/engage/posts', 'POST', payload);
+      setTitle('');
+      setAnnouncementType('General');
       setContent('');
       setPollOptions(['', '']);
       setPraiseRecipientId('');
       setComposerOpen(false);
-      showToast(subTab === 'poll' ? 'Poll created' : subTab === 'praise' ? 'Praise sent' : subTab === 'article' ? 'Article published' : 'Post published');
+      if (subTab === 'post' && targetStatus === 'draft') {
+        setAnnViewTab('draft');
+        showToast('Saved as draft');
+      } else {
+        if (subTab === 'post') setAnnViewTab('active');
+        showToast(subTab === 'poll' ? 'Poll created' : subTab === 'praise' ? 'Praise sent' : subTab === 'article' ? 'Article published' : 'Announcement published');
+      }
       loadEngage(subTab);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       setPosting(false);
+    }
+  };
+
+  const handleCreate = (e) => {
+    e.preventDefault();
+    submitPost('active');
+  };
+
+  const handleUpdateStatus = async (postId, nextStatus) => {
+    try {
+      const updated = await api(`/engage/posts/${postId}`, 'PATCH', { status: nextStatus });
+      setFeed(prev => prev.map(p => (p.id === postId ? updated : p)));
+      showToast(nextStatus === 'active' ? 'Announcement published' : `Moved to ${nextStatus}`);
+    } catch (err) {
+      showToast(err.message, 'error');
     }
   };
 
@@ -87,19 +131,44 @@ export default function EngagePage({ user, employee, showToast }) {
   };
 
   const tabs = [
-    { id: 'post', label: 'ANNOUNCEMENTS', heading: 'Announcements', emptyTitle: 'No Announcements yet', btnLabel: '+ New Post' },
+    { id: 'post', label: 'ANNOUNCEMENTS', heading: 'Announcements', emptyTitle: 'No Announcements yet', btnLabel: '+ New Announcement' },
     { id: 'poll', label: 'POLLS', heading: 'Polls', emptyTitle: 'No Polls yet', btnLabel: '+ Create Poll' },
     { id: 'praise', label: 'PRAISE', heading: 'Praise', emptyTitle: 'No Praise yet', btnLabel: '+ Send Praise' },
     { id: 'article', label: 'ARTICLES', heading: 'Articles', emptyTitle: 'No Articles yet', btnLabel: '+ Write Article' },
   ];
   const activeMeta = tabs.find(t => t.id === subTab) || tabs[0];
-  const filteredFeed = searchQuery.trim()
-    ? feed.filter(item =>
-        (item.content || '').toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
-        (item.author_name || '').toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
-        (item.praise_recipient_name || '').toLowerCase().includes(searchQuery.trim().toLowerCase())
-      )
-    : feed;
+
+  const activeCount = feed.filter(item => (item.status || 'active') === 'active').length;
+  const draftCount = feed.filter(item => item.status === 'draft').length;
+  const allCount = feed.length;
+
+  const filteredFeed = feed.filter(item => {
+    const itemStatus = item.status || 'active';
+    if (subTab === 'post') {
+      if (annViewTab === 'active' && itemStatus !== 'active') return false;
+      if (annViewTab === 'draft' && itemStatus !== 'draft') return false;
+      if (annStatusFilter !== 'all' && itemStatus !== annStatusFilter) return false;
+      if (annTypeFilter !== 'all' && (item.announcement_type || 'General') !== annTypeFilter) return false;
+      if (dateRangeFilter !== 'all' && item.created_at) {
+        const dt = new Date(item.created_at);
+        const now = new Date();
+        const diffDays = (now - dt) / (1000 * 60 * 60 * 24);
+        if (dateRangeFilter === 'today' && dt.toDateString() !== now.toDateString()) return false;
+        if (dateRangeFilter === '7days' && diffDays > 7) return false;
+        if (dateRangeFilter === '30days' && diffDays > 30) return false;
+        if (dateRangeFilter === 'month' && (dt.getMonth() !== now.getMonth() || dt.getFullYear() !== now.getFullYear())) return false;
+      }
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (item.title || '').toLowerCase().includes(q) ||
+      (item.content || '').toLowerCase().includes(q) ||
+      (item.announcement_type || '').toLowerCase().includes(q) ||
+      (item.author_name || '').toLowerCase().includes(q) ||
+      (item.praise_recipient_name || '').toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="space-y-4">
@@ -109,7 +178,11 @@ export default function EngagePage({ user, employee, showToast }) {
             <button
               key={t.id}
               type="button"
-              onClick={() => { setSubTab(t.id); setComposerOpen(false); setSearchQuery(''); }}
+              onClick={() => {
+                setSubTab(t.id);
+                setComposerOpen(false);
+                setSearchQuery('');
+              }}
               className={`pb-3 border-b-2 whitespace-nowrap transition ${
                 subTab === t.id ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
               }`}
@@ -121,7 +194,7 @@ export default function EngagePage({ user, employee, showToast }) {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base font-bold text-slate-900">{activeMeta.heading}</h2>
+        <h2 className="text-lg font-bold text-slate-900">{activeMeta.heading}</h2>
         <button
           type="button"
           onClick={() => setComposerOpen(o => !o)}
@@ -131,9 +204,122 @@ export default function EngagePage({ user, employee, showToast }) {
         </button>
       </div>
 
+      {subTab === 'post' && (
+        <div className="space-y-0">
+          {/* Active / Drafts / All Tab Switcher */}
+          <div className="inline-flex bg-white border border-b-0 border-slate-200 rounded-t-xl overflow-hidden text-xs font-semibold">
+            {[
+              { id: 'active', label: 'Active', count: activeCount },
+              { id: 'draft', label: 'Drafts', count: draftCount },
+              { id: 'all', label: 'All', count: allCount },
+            ].map(tab => {
+              const isSelected = annViewTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setAnnViewTab(tab.id)}
+                  className={`px-4 py-2.5 flex items-center gap-2 border-r last:border-r-0 border-slate-200 transition ${
+                    isSelected
+                      ? 'bg-indigo-50/70 text-indigo-700'
+                      : 'bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    isSelected ? 'bg-white text-indigo-700 border border-indigo-200' : 'bg-slate-100 text-slate-600'
+                  }`}>
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Keka-Style Segmented Filter Toolbar */}
+          <div className="bg-white rounded-b-xl rounded-tr-xl border border-slate-200/90 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs">
+            <div className="lg:col-span-3 px-3.5 py-2 flex items-center justify-between gap-2">
+              <select
+                aria-label="Date Range"
+                value={dateRangeFilter}
+                onChange={e => setDateRangeFilter(e.target.value)}
+                className="w-full bg-transparent text-slate-600 font-medium focus:outline-none py-1"
+              >
+                <option value="all">Date Range</option>
+                <option value="today">Today</option>
+                <option value="7days">Last 7 Days</option>
+                <option value="30days">Last 30 Days</option>
+                <option value="month">This Month</option>
+              </select>
+            </div>
+            <div className="lg:col-span-3 px-3.5 py-2 flex items-center justify-between gap-2">
+              <select
+                aria-label="Announcement Type"
+                value={annTypeFilter}
+                onChange={e => setAnnTypeFilter(e.target.value)}
+                className="w-full bg-transparent text-slate-600 font-medium focus:outline-none py-1"
+              >
+                <option value="all">Announcement Type</option>
+                {ANNOUNCEMENT_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+            <div className="lg:col-span-2 px-3.5 py-2 flex items-center justify-between gap-2">
+              <select
+                aria-label="Status"
+                value={annStatusFilter}
+                onChange={e => setAnnStatusFilter(e.target.value)}
+                className="w-full bg-transparent text-slate-600 font-medium focus:outline-none py-1"
+              >
+                <option value="all">Status</option>
+                <option value="active">Active</option>
+                <option value="draft">Draft</option>
+                <option value="archived">Archived</option>
+              </select>
+            </div>
+            <div className="lg:col-span-4 px-3.5 py-2 flex items-center gap-2">
+              <svg className="w-4 h-4 text-slate-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Search"
+                className="w-full text-xs text-slate-700 bg-transparent focus:outline-none py-1"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {composerOpen && (
         <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm">
           <form onSubmit={handleCreate} className="space-y-3 text-xs">
+            {subTab === 'post' && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="font-semibold text-slate-700 block mb-1">Announcement Title</label>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={e => setTitle(e.target.value)}
+                    placeholder="Enter announcement title..."
+                    className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">Announcement Type</label>
+                  <select
+                    value={announcementType}
+                    onChange={e => setAnnouncementType(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50"
+                  >
+                    {ANNOUNCEMENT_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </div>
+              </div>
+            )}
+
             {subTab === 'praise' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -178,7 +364,7 @@ export default function EngagePage({ user, employee, showToast }) {
                   ? 'Write a thank you or appreciation note...'
                   : subTab === 'article'
                   ? 'Write an article or company guide...'
-                  : 'Share a post or announcement...'
+                  : 'Write your company announcement...'
               }
               className="w-full p-3 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
             ></textarea>
@@ -217,7 +403,17 @@ export default function EngagePage({ user, employee, showToast }) {
               </div>
             )}
 
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
+              {subTab === 'post' && (
+                <button
+                  type="button"
+                  disabled={posting}
+                  onClick={() => submitPost('draft')}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold transition disabled:opacity-50"
+                >
+                  Save Draft
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={posting}
@@ -230,23 +426,25 @@ export default function EngagePage({ user, employee, showToast }) {
         </div>
       )}
 
-      <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 flex items-center gap-2">
-        <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-        </svg>
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={e => setSearchQuery(e.target.value)}
-          placeholder="Search"
-          className="w-full text-xs text-slate-700 bg-transparent focus:outline-none"
-        ></input>
-      </div>
+      {subTab !== 'post' && (
+        <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 flex items-center gap-2">
+          <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+          </svg>
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder="Search"
+            className="w-full text-xs text-slate-700 bg-transparent focus:outline-none"
+          ></input>
+        </div>
+      )}
 
       {filteredFeed.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200/80 py-16 px-6 flex flex-col items-center justify-center text-center">
-          <svg className="w-12 h-12 text-slate-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.4" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+          <svg className="w-14 h-14 text-slate-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
           </svg>
           <div className="text-sm font-semibold text-slate-500">{activeMeta.emptyTitle}</div>
         </div>
@@ -258,17 +456,51 @@ export default function EngagePage({ user, employee, showToast }) {
                 <div className="flex items-center gap-3 min-w-0">
                   <Avatar name={item.author_name} src={item.author_profile_pic} sizeClass="w-9 h-9 text-xs" />
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900">{item.author_name}</div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-slate-900">{item.author_name}</span>
+                      {item.post_type === 'post' && item.announcement_type && (
+                        <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[10px] font-semibold">
+                          {item.announcement_type}
+                        </span>
+                      )}
+                      {item.post_type === 'post' && item.status && item.status !== 'active' && (
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold capitalize ${
+                          item.status === 'draft' ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          {item.status}
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] text-slate-400">
                       {item.author_role}{item.author_department ? ` · ${item.author_department}` : ''} · {item.created_at ? new Date(item.created_at).toLocaleString() : ''}
                     </div>
                   </div>
                 </div>
-                {item.can_delete && (
-                  <button type="button" onClick={() => handleDelete(item.id)} className="text-[11px] text-rose-500 hover:text-rose-700 font-semibold">
-                    Delete
-                  </button>
-                )}
+                <div className="flex items-center gap-2.5 flex-shrink-0">
+                  {item.post_type === 'post' && item.can_delete && item.status === 'draft' && (
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateStatus(item.id, 'active')}
+                      className="text-[11px] text-indigo-600 hover:underline font-semibold"
+                    >
+                      Publish
+                    </button>
+                  )}
+                  {item.post_type === 'post' && item.can_delete && (item.status || 'active') === 'active' && (
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateStatus(item.id, 'archived')}
+                      className="text-[11px] text-slate-500 hover:text-slate-800 font-semibold"
+                    >
+                      Archive
+                    </button>
+                  )}
+                  {item.can_delete && (
+                    <button type="button" onClick={() => handleDelete(item.id)} className="text-[11px] text-rose-500 hover:text-rose-700 font-semibold">
+                      Delete
+                    </button>
+                  )}
+                </div>
               </div>
 
               {item.post_type === 'praise' && item.praise_recipient_name && (
@@ -286,6 +518,9 @@ export default function EngagePage({ user, employee, showToast }) {
                 </div>
               )}
 
+              {item.title && (
+                <h3 className="text-sm font-bold text-slate-900">{item.title}</h3>
+              )}
               <p className="text-xs text-slate-700 whitespace-pre-line leading-relaxed">{item.content}</p>
 
               {item.post_type === 'poll' && Array.isArray(item.options) && item.options.length > 0 && (

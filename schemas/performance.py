@@ -115,3 +115,47 @@ class PerformanceSummaryResponse(BaseModel):
     latest_cycle: Optional[str] = None
     feedback_received_count: int
     pending_team_reviews_count: int
+
+
+class MeetingCreate(BaseModel):
+    participant_employee_id: int
+    title: str = Field(min_length=2, max_length=200)
+    meeting_type: str = "Weekly Sync"
+    meeting_mode: str = "In Person"
+    meeting_date: date
+    meeting_time: str = Field(default="11:00", max_length=20)
+    end_time: str = Field(default="12:00", max_length=20)
+    agenda: Optional[str] = None
+
+
+class MeetingUpdate(BaseModel):
+    status: Optional[str] = None
+    notes: Optional[str] = None
+    agenda: Optional[str] = None
+    meeting_mode: Optional[str] = None
+    meeting_date: Optional[date] = None
+    meeting_time: Optional[str] = Field(default=None, max_length=20)
+    end_time: Optional[str] = Field(default=None, max_length=20)
+
+
+class MeetingResponse(BaseModel):
+    id: int
+    organizer_employee_id: int
+    organizer_name: str
+    organizer_code: str
+    participant_employee_id: int
+    participant_name: str
+    participant_code: str
+    title: str
+    meeting_type: str
+    meeting_mode: str = "In Person"
+    meeting_date: date
+    meeting_time: str
+    end_time: str = "12:00"
+    agenda: Optional[str] = None
+    notes: Optional[str] = None
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

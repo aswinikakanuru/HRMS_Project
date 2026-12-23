@@ -73,6 +73,15 @@ def migrate_postgres_schema():
             "attachment_url": "TEXT",
             "attachment_filename": "VARCHAR(255)",
         },
+        "performance_meetings": {
+            "meeting_mode": "VARCHAR(40) NOT NULL DEFAULT 'In Person'",
+            "end_time": "VARCHAR(20) NOT NULL DEFAULT '12:00'",
+        },
+        "engage_posts": {
+            "title": "VARCHAR(255)",
+            "announcement_type": "VARCHAR(80) NOT NULL DEFAULT 'General'",
+            "status": "VARCHAR(30) NOT NULL DEFAULT 'active'",
+        },
     }
 
     with engine.begin() as conn:

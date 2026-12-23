@@ -13,12 +13,22 @@ from schemas.engage import (
     EngagePollOptionResponse,
     EngagePostCreate,
     EngagePostResponse,
+    EngagePostUpdate,
     EngageVoteRequest,
 )
 
 router = APIRouter(prefix="/engage", tags=["Dashboard Engage (Post, Poll, Praise)"])
 
 ALLOWED_POST_TYPES = {"post", "poll", "praise", "article"}
+ALLOWED_ANNOUNCEMENT_TYPES = {
+    "General",
+    "Company News",
+    "Policy Update",
+    "Event",
+    "IT / System Notice",
+    "Holiday / Celebration",
+}
+ALLOWED_ANNOUNCEMENT_STATUSES = {"active", "draft", "archived"}
 
 
 def _format_engage_post(
@@ -71,6 +81,9 @@ def _format_engage_post(
     return EngagePostResponse(
         id=post.id,
         post_type=post.post_type,
+        title=getattr(post, "title", None),
+        announcement_type=getattr(post, "announcement_type", None) or "General",
+        status=getattr(post, "status", None) or "active",
         content=post.content,
         author_employee_id=post.author_employee_id,
         author_name=f"{author.firstname} {author.lastname}".strip() if author else f"Emp {post.author_employee_id}",
@@ -93,7 +106,7 @@ def _format_engage_post(
 @router.get("/feed", response_model=list[EngagePostResponse])
 def get_engage_feed(
     post_type: Optional[str] = Query(None, description="Optional filter: post, poll, or praise"),
-    limit: int = Query(30, ge=1, le=100),
+    limit: int = Query(50, ge=1, le=100),
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_user),
     current_emp: Employee = Depends(get_current_employee),
@@ -104,10 +117,17 @@ def get_engage_feed(
         if clean_type not in ALLOWED_POST_TYPES:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid post_type")
         query = query.where(EngagePost.post_type == clean_type)
-    rows = session.exec(query.order_by(EngagePost.created_at.desc(), EngagePost.id.desc())).all()[:limit]
+    rows = session.exec(query.order_by(EngagePost.created_at.desc(), EngagePost.id.desc())).all()
+    is_mod = current_user.role in {"Admin", "HR"}
+    visible = [
+        p for p in rows
+        if (getattr(p, "status", "active") or "active") != "draft"
+        or p.author_employee_id == current_emp.id
+        or is_mod
+    ][:limit]
     return [
         _format_engage_post(session, p, current_emp.id, current_user.role)
-        for p in rows
+        for p in visible
     ]
 
 
@@ -145,9 +165,22 @@ def create_engage_post(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Praised employee not found")
         badge = (payload.praise_badge or "Team Player").strip()
 
+    clean_title = payload.title.strip() if payload.title and payload.title.strip() else None
+    clean_ann_type = (
+        payload.announcement_type.strip()
+        if payload.announcement_type and payload.announcement_type.strip() in ALLOWED_ANNOUNCEMENT_TYPES
+        else "General"
+    )
+    clean_status = (payload.status or "active").strip().lower()
+    if clean_status not in ALLOWED_ANNOUNCEMENT_STATUSES:
+        clean_status = "active"
+
     post = EngagePost(
         author_employee_id=current_emp.id,
         post_type=ptype,
+        title=clean_title,
+        announcement_type=clean_ann_type,
+        status=clean_status,
         content=content,
         praise_recipient_id=recipient.id if recipient else None,
         praise_badge=badge,
@@ -171,6 +204,41 @@ def create_engage_post(
         )
 
     session.commit()
+    return _format_engage_post(session, post, current_emp.id, current_user.role)
+
+
+@router.patch("/posts/{post_id}", response_model=EngagePostResponse)
+def update_engage_post(
+    post_id: int,
+    payload: EngagePostUpdate,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+    current_emp: Employee = Depends(get_current_employee),
+):
+    post = session.get(EngagePost, post_id)
+    if not post:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Post not found")
+    if post.author_employee_id != current_emp.id and current_user.role not in {"Admin", "HR"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not permitted to update this post")
+
+    if payload.title is not None:
+        post.title = payload.title.strip() or None
+    if payload.announcement_type is not None and payload.announcement_type.strip() in ALLOWED_ANNOUNCEMENT_TYPES:
+        post.announcement_type = payload.announcement_type.strip()
+    if payload.status is not None:
+        st = payload.status.strip().lower()
+        if st not in ALLOWED_ANNOUNCEMENT_STATUSES:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid announcement status")
+        post.status = st
+    if payload.content is not None:
+        clean_c = payload.content.strip()
+        if not clean_c:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Content cannot be empty")
+        post.content = clean_c
+
+    session.add(post)
+    session.commit()
+    session.refresh(post)
     return _format_engage_post(session, post, current_emp.id, current_user.role)
 
 

@@ -8,7 +8,10 @@ class EngagePost(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     author_employee_id: int = Field(foreign_key="employees.id", index=True)
-    post_type: str = Field(index=True)  # post | poll | praise
+    post_type: str = Field(index=True)  # post | poll | praise | article
+    title: Optional[str] = Field(default=None)
+    announcement_type: Optional[str] = Field(default="General")
+    status: str = Field(default="active", index=True)  # active | draft | archived
     content: str
     praise_recipient_id: Optional[int] = Field(default=None, foreign_key="employees.id", index=True)
     praise_badge: Optional[str] = Field(default=None)

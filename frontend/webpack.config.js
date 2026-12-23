@@ -53,7 +53,7 @@ module.exports = (env, argv) => {
         {
           test: /\.css$/,
           use: [
-            isProd ? MiniCssExtractPlugin.loader : 'style-loader',
+            MiniCssExtractPlugin.loader,
             'css-loader',
             'postcss-loader',
           ],
@@ -64,13 +64,9 @@ module.exports = (env, argv) => {
       new HtmlWebpackPlugin({
         template: path.resolve(__dirname, 'index.html'),
       }),
-      ...(isProd
-        ? [
-            new MiniCssExtractPlugin({
-              filename: 'assets/app.[contenthash:8].css',
-            }),
-          ]
-        : []),
+      new MiniCssExtractPlugin({
+        filename: isProd ? 'assets/app.[contenthash:8].css' : 'assets/app.css',
+      }),
     ],
     devServer: {
       port: 5173,

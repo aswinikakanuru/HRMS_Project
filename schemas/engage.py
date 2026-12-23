@@ -4,11 +4,21 @@ from pydantic import BaseModel, ConfigDict
 
 
 class EngagePostCreate(BaseModel):
-    post_type: str = "post"  # post | poll | praise
+    post_type: str = "post"  # post | poll | praise | article
+    title: Optional[str] = None
+    announcement_type: Optional[str] = "General"
+    status: str = "active"  # active | draft
     content: str
     options: Optional[list[str]] = None
     praise_recipient_id: Optional[int] = None
     praise_badge: Optional[str] = None
+
+
+class EngagePostUpdate(BaseModel):
+    title: Optional[str] = None
+    announcement_type: Optional[str] = None
+    status: Optional[str] = None
+    content: Optional[str] = None
 
 
 class EngageVoteRequest(BaseModel):
@@ -26,6 +36,9 @@ class EngagePollOptionResponse(BaseModel):
 class EngagePostResponse(BaseModel):
     id: int
     post_type: str
+    title: Optional[str] = None
+    announcement_type: Optional[str] = "General"
+    status: str = "active"
     content: str
     author_employee_id: int
     author_name: str

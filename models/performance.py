@@ -49,3 +49,22 @@ class PerformanceFeedback(SQLModel, table=True):
     message: str
     rating: Optional[int] = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class PerformanceMeeting(SQLModel, table=True):
+    __tablename__ = "performance_meetings"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    organizer_employee_id: int = Field(foreign_key="employees.id", index=True)
+    participant_employee_id: int = Field(foreign_key="employees.id", index=True)
+    title: str
+    meeting_type: str = Field(default="Weekly Sync")  # Weekly Sync | Goal Check-in | Mentorship | Review Follow-up
+    meeting_mode: str = Field(default="In Person")  # In Person | Online Meeting
+    meeting_date: date = Field(index=True)
+    meeting_time: str = Field(default="11:00")
+    end_time: str = Field(default="12:00")
+    agenda: Optional[str] = Field(default=None)
+    notes: Optional[str] = Field(default=None)
+    status: str = Field(default="upcoming", index=True)  # upcoming | pending | completed | cancelled
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
