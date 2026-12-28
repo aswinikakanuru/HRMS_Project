@@ -64,7 +64,6 @@ NOTICE_PERIOD_MONTHS = 3
 SEPARATE_LEAVE_KEYS = {
     "unpaid leave",
     "maternity leave",
-    "on duty (client / field work)",
 }
 ACCRUAL_LEAVE_KEYS = {
     "annual leave",

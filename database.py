@@ -57,6 +57,7 @@ def migrate_postgres_schema():
             "leadership_comments": "TEXT",
         },
         "wfh_requests": {
+            "request_type": "VARCHAR(40) NOT NULL DEFAULT 'Work From Home'",
             "manager_status": "VARCHAR(30) NOT NULL DEFAULT 'pending'",
             "manager_comments": "TEXT",
             "hr_status": "VARCHAR(30) NOT NULL DEFAULT 'pending'",
@@ -394,7 +395,7 @@ def seed_org_catalog():
 
 
 def seed_leave_types():
-    """Ensure distinct leave & On-Duty types exist across all roles and departments."""
+    """Ensure distinct leave types exist across all roles and departments (On Duty lives under WFH / On Duty)."""
     from models.leave_type import LeaveType
 
     leave_catalog = [
@@ -404,13 +405,19 @@ def seed_leave_types():
         ("Earned / Privilege Leave", 15, "Part of combined Annual Leave pool for planned vacations and extended time off"),
         ("Unpaid Leave", 10, "Loss-of-pay leave when paid leave balances are exhausted"),
         ("Maternity Leave", 180, "Paid maternity care and recovery leave (separate from combined Annual Leave)"),
-        ("On Duty (Client / Field Work)", 30, "Official client visits, sales/marketing field work, events & business travel"),
         ("Compensatory Off", 15, "Part of combined Annual Leave pool earned for weekend, holiday, or on-call work"),
         ("Bereavement Leave", 15, "Part of combined Annual Leave pool for immediate family bereavement"),
         ("Parental Leave", 15, "Part of combined Annual Leave pool for paternity or adoptive care"),
     ]
 
     with Session(engine) as session:
+        # Deactivate legacy "On Duty (Client / Field Work)" leave type (moved to WFH / On Duty section)
+        legacy_od = session.exec(select(LeaveType).where(LeaveType.name == "On Duty (Client / Field Work)")).first()
+        if legacy_od and legacy_od.is_active:
+            legacy_od.is_active = False
+            session.add(legacy_od)
+            session.commit()
+
         # Replace legacy duplicate-quota "Paid Time Off" with "Sick Leave" if "Sick Leave" doesn't exist
         pto = session.exec(select(LeaveType).where(LeaveType.name == "Paid Time Off")).first()
         sick = session.exec(select(LeaveType).where(LeaveType.name == "Sick Leave")).first()

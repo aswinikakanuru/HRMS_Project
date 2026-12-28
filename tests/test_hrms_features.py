@@ -391,8 +391,15 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         _, hr_notifs_wfh = _req(base_url, "GET", "/notifications/", headers=h_hr)
         assert all("Remote focus" not in n["message"] for n in hr_notifs_wfh)
         wfh_app_st, wfh_app_res = _req(base_url, "POST", f"/wfh/{emp_wfh['id']}/review", body={"action": "approved"}, headers=h_mgr1)
-        assert wfh_app_st == 200 and wfh_app_res["status"] == "approved", wfh_app_res
-        print("[PASS] 5-role Leave approvals (Manager+HR notifications) & Manager-only WFH verified")
+        assert wfh_app_st == 200 and wfh_app_res["status"] == "approved" and wfh_app_res["request_type"] == "Work From Home", wfh_app_res
+
+        # On Duty moved from Leaves -> Work From Home / On Duty section (Manager-only approval)
+        d_od = (date(2028, 9, 1) + timedelta(days=random.randint(1, 20))).isoformat()
+        st_od, emp_od = _req(base_url, "POST", "/wfh/apply", body={"request_type": "On Duty", "start_date": d_od, "end_date": d_od, "reason": "Client office visit"}, headers=h_emp1)
+        assert st_od == 201 and emp_od["request_type"] == "On Duty" and emp_od["status"] == "pending_manager", emp_od
+        st_od_rev, od_rev_res = _req(base_url, "POST", f"/wfh/{emp_od['id']}/review", body={"action": "approved"}, headers=h_mgr1)
+        assert st_od_rev == 200 and od_rev_res["status"] == "approved" and od_rev_res["request_type"] == "On Duty", od_rev_res
+        print("[PASS] 5-role Leave approvals (Manager+HR notifications) & Manager-only WFH / On Duty verified")
 
         # 3. Scoped Employee Visibility & Search (and real DB employees Santhosh / Ashritha present)
         # Assign Project to emp1 & emp2 to verify Project/Department My Team grouping & Manager-only access
@@ -499,11 +506,12 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert _req(base_url, "DELETE", f"/employees/me/documents/{doc_data['id']}", headers=h_emp1)[0] == 200
         print("[PASS] Optional employee documents (Aadhaar, PAN, etc.) verified")
 
-        # Leave & On-Duty types seeded cleanly across roles (no duplicate PTO)
+        # Leave types seeded cleanly across roles (no duplicate PTO; On Duty moved to WFH / On Duty section)
         st_lt, leave_types = _req(base_url, "GET", "/leaves/types", headers=h_emp1)
         assert st_lt == 200
         lt_names = {t["name"] for t in leave_types}
-        assert {"Annual Leave", "Casual Leave", "Sick Leave", "Earned / Privilege Leave", "Unpaid Leave", "Maternity Leave", "On Duty (Client / Field Work)", "Compensatory Off"}.issubset(lt_names)
+        assert {"Annual Leave", "Casual Leave", "Sick Leave", "Earned / Privilege Leave", "Unpaid Leave", "Maternity Leave", "Compensatory Off"}.issubset(lt_names)
+        assert "On Duty (Client / Field Work)" not in lt_names
         assert "Paid Time Off" not in lt_names
 
         # Combined Annual Leave (Role/status/designation-based from Jan to Dec: Employee 15d, Manager 18d, Intern 10d, Notice Period 5d across 3 months; month-to-month carry-forward only)
@@ -1280,6 +1288,9 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert '<option value="CGO">CGO</option>' in team_page_all_src
         assert "+ Apply Leave" in html
         assert "+ Apply Leave / On Duty" not in html
+        wfh_src = src_map["pages/WFHPage.jsx"]
+        assert "On Duty" in wfh_src and "Work From Home" in wfh_src
+        assert "request_type" in wfh_src
         assert "annual_quota} days" not in html
         assert "Today's Log (IST)" not in html
         assert "Clock Time" in html
@@ -1368,6 +1379,11 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Announcement Type" in engage_tab_section
         assert "Date Range" in engage_tab_section
         assert "Drafts" in engage_tab_section
+        assert "No polls found" in engage_tab_section
+        assert "Added by" in engage_tab_section
+        assert "Unvoted polls only" in engage_tab_section
+        assert "Select Department" in engage_tab_section
+        assert "Select Location" in engage_tab_section
         assert "/dashboard/celebrations" in html
         assert "Documents" in html
         assert "/employees/me/documents" in html

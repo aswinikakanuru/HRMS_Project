@@ -89,6 +89,7 @@ def _format_engage_post(
         author_name=f"{author.firstname} {author.lastname}".strip() if author else f"Emp {post.author_employee_id}",
         author_role=(author_user.leadership_title or author_user.role) if author_user else "Employee",
         author_department=author_dept.name if author_dept else None,
+        author_location=getattr(author, "location", None) if author else None,
         author_profile_pic=author.profile_pic if author else None,
         praise_recipient_id=post.praise_recipient_id,
         praise_recipient_name=f"{recipient.firstname} {recipient.lastname}".strip() if recipient else None,

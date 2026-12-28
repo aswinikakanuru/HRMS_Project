@@ -44,6 +44,7 @@ class EngagePostResponse(BaseModel):
     author_name: str
     author_role: str
     author_department: Optional[str] = None
+    author_location: Optional[str] = None
     author_profile_pic: Optional[str] = None
     praise_recipient_id: Optional[int] = None
     praise_recipient_name: Optional[str] = None

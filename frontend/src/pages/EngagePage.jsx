@@ -17,6 +17,11 @@ export default function EngagePage({ user, employee, showToast }) {
   const [dateRangeFilter, setDateRangeFilter] = useState('all');
   const [annTypeFilter, setAnnTypeFilter] = useState('all');
   const [annStatusFilter, setAnnStatusFilter] = useState('all');
+  const [pollAddedBy, setPollAddedBy] = useState('');
+  const [pollUnvotedOnly, setPollUnvotedOnly] = useState(false);
+  const [pollDeptFilter, setPollDeptFilter] = useState('all');
+  const [pollLocationFilter, setPollLocationFilter] = useState('all');
+  const [departmentsList, setDepartmentsList] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [feed, setFeed] = useState([]);
   const [orgPeople, setOrgPeople] = useState([]);
@@ -31,12 +36,14 @@ export default function EngagePage({ user, employee, showToast }) {
 
   const loadEngage = useCallback(async (typeFilter = subTab) => {
     try {
-      const [rows, people] = await Promise.all([
+      const [rows, people, depts] = await Promise.all([
         api(`/engage/feed?post_type=${encodeURIComponent(typeFilter)}`),
         api('/employees/organization/directory').catch(() => []),
+        api('/departments/').catch(() => []),
       ]);
       if (Array.isArray(rows)) setFeed(rows);
       if (Array.isArray(people)) setOrgPeople(people);
+      if (Array.isArray(depts)) setDepartmentsList(depts);
     } catch {}
   }, [subTab]);
 
@@ -131,12 +138,47 @@ export default function EngagePage({ user, employee, showToast }) {
   };
 
   const tabs = [
-    { id: 'post', label: 'ANNOUNCEMENTS', heading: 'Announcements', emptyTitle: 'No Announcements yet', btnLabel: '+ New Announcement' },
-    { id: 'poll', label: 'POLLS', heading: 'Polls', emptyTitle: 'No Polls yet', btnLabel: '+ Create Poll' },
-    { id: 'praise', label: 'PRAISE', heading: 'Praise', emptyTitle: 'No Praise yet', btnLabel: '+ Send Praise' },
-    { id: 'article', label: 'ARTICLES', heading: 'Articles', emptyTitle: 'No Articles yet', btnLabel: '+ Write Article' },
+    { id: 'post', label: 'ANNOUNCEMENTS', heading: 'Announcements', subtitle: '', emptyTitle: 'No Announcements yet', btnLabel: '+ New Announcement' },
+    { id: 'poll', label: 'POLLS', heading: 'Polls', subtitle: 'View organization polls and share your vote here.', emptyTitle: 'No polls found', btnLabel: '+ Create Poll' },
+    { id: 'praise', label: 'PRAISE', heading: 'Praise', subtitle: '', emptyTitle: 'No Praise yet', btnLabel: '+ Send Praise' },
+    { id: 'article', label: 'ARTICLES', heading: 'Articles', subtitle: '', emptyTitle: 'No Articles yet', btnLabel: '+ Write Article' },
   ];
   const activeMeta = tabs.find(t => t.id === subTab) || tabs[0];
+
+  const pollDepartmentOptions = Array.from(
+    new Set([
+      ...departmentsList.map(d => d.name).filter(Boolean),
+      ...feed.map(item => item.author_department).filter(Boolean),
+    ])
+  ).sort();
+  const pollLocationOptions = Array.from(
+    new Set([
+      ...orgPeople.map(p => p.location).filter(Boolean),
+      ...feed.map(item => item.author_location).filter(Boolean),
+    ])
+  ).sort();
+
+  const matchesDateRange = (createdAt, rangeVal) => {
+    if (rangeVal === 'all' || !createdAt) return true;
+    const dt = new Date(createdAt);
+    const now = new Date();
+    const diffDays = (now - dt) / (1000 * 60 * 60 * 24);
+    if (rangeVal === 'today') return dt.toDateString() === now.toDateString();
+    if (rangeVal === '7days') return diffDays <= 7;
+    if (rangeVal === '30days') return diffDays <= 30;
+    if (rangeVal === '6months') return diffDays <= 183;
+    if (rangeVal === 'month') return dt.getMonth() === now.getMonth() && dt.getFullYear() === now.getFullYear();
+    return true;
+  };
+
+  const resetPollFilters = () => {
+    setSearchQuery('');
+    setPollAddedBy('');
+    setPollUnvotedOnly(false);
+    setDateRangeFilter('all');
+    setPollDeptFilter('all');
+    setPollLocationFilter('all');
+  };
 
   const activeCount = feed.filter(item => (item.status || 'active') === 'active').length;
   const draftCount = feed.filter(item => item.status === 'draft').length;
@@ -149,15 +191,14 @@ export default function EngagePage({ user, employee, showToast }) {
       if (annViewTab === 'draft' && itemStatus !== 'draft') return false;
       if (annStatusFilter !== 'all' && itemStatus !== annStatusFilter) return false;
       if (annTypeFilter !== 'all' && (item.announcement_type || 'General') !== annTypeFilter) return false;
-      if (dateRangeFilter !== 'all' && item.created_at) {
-        const dt = new Date(item.created_at);
-        const now = new Date();
-        const diffDays = (now - dt) / (1000 * 60 * 60 * 24);
-        if (dateRangeFilter === 'today' && dt.toDateString() !== now.toDateString()) return false;
-        if (dateRangeFilter === '7days' && diffDays > 7) return false;
-        if (dateRangeFilter === '30days' && diffDays > 30) return false;
-        if (dateRangeFilter === 'month' && (dt.getMonth() !== now.getMonth() || dt.getFullYear() !== now.getFullYear())) return false;
-      }
+      if (!matchesDateRange(item.created_at, dateRangeFilter)) return false;
+    } else if (subTab === 'poll') {
+      const addedTerm = pollAddedBy.trim().toLowerCase();
+      if (addedTerm && !(item.author_name || '').toLowerCase().includes(addedTerm)) return false;
+      if (pollUnvotedOnly && Array.isArray(item.options) && item.options.some(o => o.selected_by_me)) return false;
+      if (pollDeptFilter !== 'all' && (item.author_department || '') !== pollDeptFilter) return false;
+      if (pollLocationFilter !== 'all' && (item.author_location || '') !== pollLocationFilter) return false;
+      if (!matchesDateRange(item.created_at, dateRangeFilter)) return false;
     }
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
@@ -166,7 +207,8 @@ export default function EngagePage({ user, employee, showToast }) {
       (item.content || '').toLowerCase().includes(q) ||
       (item.announcement_type || '').toLowerCase().includes(q) ||
       (item.author_name || '').toLowerCase().includes(q) ||
-      (item.praise_recipient_name || '').toLowerCase().includes(q)
+      (item.praise_recipient_name || '').toLowerCase().includes(q) ||
+      (Array.isArray(item.options) && item.options.some(o => (o.option_text || '').toLowerCase().includes(q)))
     );
   });
 
@@ -194,7 +236,12 @@ export default function EngagePage({ user, employee, showToast }) {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-bold text-slate-900">{activeMeta.heading}</h2>
+        <div>
+          <h2 className="text-lg font-bold text-slate-900">{activeMeta.heading}</h2>
+          {activeMeta.subtitle && (
+            <p className="text-xs text-slate-500 mt-0.5">{activeMeta.subtitle}</p>
+          )}
+        </div>
         <button
           type="button"
           onClick={() => setComposerOpen(o => !o)}
@@ -426,7 +473,7 @@ export default function EngagePage({ user, employee, showToast }) {
         </div>
       )}
 
-      {subTab !== 'post' && (
+      {subTab !== 'post' && subTab !== 'poll' && (
         <div className="bg-white rounded-xl border border-slate-200/80 px-4 py-2.5 flex items-center gap-2">
           <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -441,7 +488,188 @@ export default function EngagePage({ user, employee, showToast }) {
         </div>
       )}
 
-      {filteredFeed.length === 0 ? (
+      {subTab === 'poll' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Left Filter Sidebar (OPTIONS / RESET) */}
+          <aside className="lg:col-span-3 bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Options</span>
+              <button
+                type="button"
+                onClick={resetPollFilters}
+                className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 hover:text-indigo-700"
+              >
+                Reset
+              </button>
+            </div>
+
+            <div>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Search polls..."
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Added by</label>
+              <input
+                type="text"
+                value={pollAddedBy}
+                onChange={e => setPollAddedBy(e.target.value)}
+                placeholder="Search employee"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <label className="flex items-center justify-between gap-2 py-1 cursor-pointer select-none">
+              <span className="font-medium text-slate-700">Unvoted polls only</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={pollUnvotedOnly}
+                onClick={() => setPollUnvotedOnly(v => !v)}
+                className={`relative inline-flex h-5 w-9 items-center rounded-full transition ${
+                  pollUnvotedOnly ? 'bg-indigo-600' : 'bg-slate-200'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition ${
+                    pollUnvotedOnly ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </label>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Date Range</label>
+              <select
+                value={dateRangeFilter}
+                onChange={e => setDateRangeFilter(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium"
+              >
+                <option value="all">All Dates</option>
+                <option value="today">Today</option>
+                <option value="7days">Last 7 Days</option>
+                <option value="30days">Last 30 Days</option>
+                <option value="6months">Last 6 Months</option>
+                <option value="month">This Month</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Department</label>
+              <select
+                value={pollDeptFilter}
+                onChange={e => setPollDeptFilter(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium"
+              >
+                <option value="all">Select Department</option>
+                {pollDepartmentOptions.map(d => <option key={d} value={d}>{d}</option>)}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Location</label>
+              <select
+                value={pollLocationFilter}
+                onChange={e => setPollLocationFilter(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 font-medium"
+              >
+                <option value="all">Select Location</option>
+                {pollLocationOptions.map(loc => <option key={loc} value={loc}>{loc}</option>)}
+              </select>
+            </div>
+          </aside>
+
+          {/* Right Polls Results Area */}
+          <div className="lg:col-span-9 space-y-3">
+            {filteredFeed.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200/80 py-20 px-6 flex flex-col items-center justify-center text-center min-h-[340px]">
+                <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-400 flex items-center justify-center mb-4">
+                  <svg className="w-9 h-9" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+                  </svg>
+                </div>
+                <div className="text-sm font-bold text-slate-700">No polls found</div>
+                <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                  Try changing the date range or filters, or create a new organization poll.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setComposerOpen(true)}
+                  className="mt-4 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl shadow-sm transition"
+                >
+                  + Create Poll
+                </button>
+              </div>
+            ) : (
+              filteredFeed.map(item => (
+                <div key={item.id} className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar name={item.author_name} src={item.author_profile_pic} sizeClass="w-9 h-9 text-xs" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">{item.author_name}</div>
+                        <div className="text-[11px] text-slate-400">
+                          {item.author_role}
+                          {item.author_department ? ` · ${item.author_department}` : ''}
+                          {item.author_location ? ` · ${item.author_location}` : ''}
+                          {` · ${item.created_at ? new Date(item.created_at).toLocaleString() : ''}`}
+                        </div>
+                      </div>
+                    </div>
+                    {item.can_delete && (
+                      <button type="button" onClick={() => handleDelete(item.id)} className="text-[11px] text-rose-500 hover:text-rose-700 font-semibold">
+                        Delete
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-xs font-semibold text-slate-800 whitespace-pre-line leading-relaxed">{item.content}</p>
+
+                  {Array.isArray(item.options) && item.options.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      {item.options.map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleVotePoll(item.id, opt.id)}
+                          className={`w-full text-left p-2.5 rounded-xl border text-xs transition relative overflow-hidden ${
+                            opt.selected_by_me ? 'border-indigo-500 bg-indigo-50/60' : 'border-slate-200 hover:border-indigo-300 bg-slate-50/50'
+                          }`}
+                        >
+                          <div
+                            className="absolute inset-y-0 left-0 bg-indigo-100/70 transition-all"
+                            style={{ width: `${opt.percentage || 0}%` }}
+                          ></div>
+                          <div className="relative flex items-center justify-between gap-3">
+                            <span className="font-semibold text-slate-800">{opt.option_text}</span>
+                            <span className="text-[11px] font-bold text-indigo-700">{opt.votes_count} ({opt.percentage}%)</span>
+                          </div>
+                        </button>
+                      ))}
+                      <div className="text-[11px] text-slate-400">Total votes: {item.total_votes || 0}</div>
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-slate-100 flex items-center gap-4 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleLike(item.id)}
+                      className={`font-semibold transition ${item.liked_by_me ? 'text-rose-600' : 'text-slate-500 hover:text-indigo-600'}`}
+                    >
+                      {item.liked_by_me ? '♥ Liked' : '♡ Like'} ({item.likes_count || 0})
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      ) : filteredFeed.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200/80 py-16 px-6 flex flex-col items-center justify-center text-center">
           <svg className="w-14 h-14 text-slate-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />

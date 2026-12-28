@@ -229,7 +229,7 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
   const wfhHist = histData?.wfh_history || [];
   const allActivity = [
     ...leaveHist.map(l => ({ ...l, key: `lv-${l.id}`, kind: 'Leave', employee: l.employee_name, code: l.employee_code, when: `${l.start_date} → ${l.end_date}`, detail: `${l.leave_type}: ${l.reason}`, status: l.status, sortKey: l.applied_at || l.start_date })),
-    ...wfhHist.map(w => ({ ...w, key: `wfh-${w.id}`, kind: 'WFH', employee: w.employee_name, code: w.employee_code, when: `${w.start_date} → ${w.end_date}`, detail: w.reason, status: w.status, sortKey: w.applied_at || w.start_date })),
+    ...wfhHist.map(w => ({ ...w, key: `wfh-${w.id}`, kind: w.request_type === 'On Duty' ? 'On Duty' : 'WFH', employee: w.employee_name, code: w.employee_code, when: `${w.start_date} → ${w.end_date}`, detail: w.reason, status: w.status, sortKey: w.applied_at || w.start_date })),
   ].sort((a, b) => String(b.sortKey).localeCompare(String(a.sortKey)));
 
   const birthdaysList = celebrations?.birthdays || [];

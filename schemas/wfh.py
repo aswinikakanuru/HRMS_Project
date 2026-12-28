@@ -4,6 +4,7 @@ from datetime import date, datetime
 
 
 class WFHApplyRequest(BaseModel):
+    request_type: str = "Work From Home"
     start_date: date
     end_date: date
     reason: str
@@ -17,6 +18,7 @@ class WFHReviewRequest(BaseModel):
 class WFHResponse(BaseModel):
     id: int
     employee_id: int
+    request_type: str = "Work From Home"
     employee_name: Optional[str] = None
     employee_code: Optional[str] = None
     employee_role: Optional[str] = None

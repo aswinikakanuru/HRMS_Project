@@ -17,6 +17,28 @@ from services.approval_service import (
 )
 
 
+WFH_TYPE_MAP = {
+    "wfh": "Work From Home",
+    "work from home": "Work From Home",
+    "on duty": "On Duty",
+    "on_duty": "On Duty",
+    "onduty": "On Duty",
+    "on duty (client / field work)": "On Duty",
+}
+
+
+def _normalize_request_type(raw: Optional[str]) -> str:
+    if not raw or not str(raw).strip():
+        return "Work From Home"
+    key = str(raw).strip().lower()
+    if key not in WFH_TYPE_MAP:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid request type. Allowed values: Work From Home, On Duty.",
+        )
+    return WFH_TYPE_MAP[key]
+
+
 def _format_wfh(session: Session, w: WFHRequest) -> WFHResponse:
     emp = session.get(Employee, w.employee_id)
     user = get_employee_user(session, emp)
@@ -26,6 +48,7 @@ def _format_wfh(session: Session, w: WFHRequest) -> WFHResponse:
     return WFHResponse(
         id=w.id,
         employee_id=w.employee_id,
+        request_type=getattr(w, "request_type", None) or "Work From Home",
         employee_name=f"{emp.firstname} {emp.lastname}".strip() if emp else f"Emp {w.employee_id}",
         employee_code=emp.employee_code if emp else None,
         employee_role=user.role if user else "Employee",
@@ -52,6 +75,8 @@ def apply_wfh(session: Session, employee_id: int, data: WFHApplyRequest) -> WFHR
     if data.end_date < data.start_date:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="End date cannot be earlier than start date")
 
+    req_type = _normalize_request_type(getattr(data, "request_type", None))
+
     overlap_query = select(WFHRequest).where(
         WFHRequest.employee_id == employee_id,
         WFHRequest.status.in_(["pending_manager", "pending_hr", "pending_leadership", "approved"]),
@@ -59,7 +84,7 @@ def apply_wfh(session: Session, employee_id: int, data: WFHApplyRequest) -> WFHR
         WFHRequest.end_date >= data.start_date,
     )
     if session.exec(overlap_query).first():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You already have an active or pending WFH request during these dates")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You already have an active or pending WFH / On Duty request during these dates")
 
     emp = session.get(Employee, employee_id)
     req_user = get_employee_user(session, emp)
@@ -67,6 +92,7 @@ def apply_wfh(session: Session, employee_id: int, data: WFHApplyRequest) -> WFHR
 
     new_wfh = WFHRequest(
         employee_id=employee_id,
+        request_type=req_type,
         start_date=data.start_date,
         end_date=data.end_date,
         reason=data.reason,
@@ -80,13 +106,14 @@ def apply_wfh(session: Session, employee_id: int, data: WFHApplyRequest) -> WFHR
     session.refresh(new_wfh)
 
     if init_state["status"] != "approved" and emp:
+        short_label = "On Duty" if req_type == "On Duty" else "WFH"
         notify_initial_approvers(
             session,
             req_user,
             emp,
             init_state["status"],
-            "New WFH Application",
-            f"{emp.firstname} {emp.lastname} requested WFH ({data.start_date} to {data.end_date}). Reason: {data.reason}",
+            f"New {short_label} Application",
+            f"{emp.firstname} {emp.lastname} requested {req_type} ({data.start_date} to {data.end_date}). Reason: {data.reason}",
         )
 
     return _format_wfh(session, new_wfh)
@@ -135,6 +162,7 @@ def review_wfh(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="WFH request not found")
 
     req_emp = session.get(Employee, wfh_req.employee_id)
+    req_label = getattr(wfh_req, "request_type", None) or "Work From Home"
     process_tier_review(
         session=session,
         req_obj=wfh_req,
@@ -143,7 +171,7 @@ def review_wfh(
         reviewer_emp=reviewer_emp,
         raw_action=review_data.action,
         comments=review_data.comments,
-        request_label="Work From Home",
+        request_label=req_label,
         manager_only=True,
     )
     session.add(wfh_req)

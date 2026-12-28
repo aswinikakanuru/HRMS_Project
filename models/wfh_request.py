@@ -8,6 +8,7 @@ class WFHRequest(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     employee_id: int = Field(foreign_key="employees.id", index=True)
+    request_type: str = Field(default="Work From Home")  # Work From Home | On Duty
     start_date: date
     end_date: date
     reason: str

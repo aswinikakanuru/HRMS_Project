@@ -299,6 +299,7 @@ def get_dashboard_history(
             "employee_id": w.employee_id,
             "employee_name": ename,
             "employee_code": ecode,
+            "request_type": getattr(w, "request_type", None) or "Work From Home",
             "start_date": str(w.start_date),
             "end_date": str(w.end_date),
             "reason": w.reason,
