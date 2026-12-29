@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 
 import models  # Ensures all SQLModel tables are registered in metadata
 from sqlmodel import Session
-from config import UPLOAD_DIR
+from config import BACKEND_HOST, BACKEND_PORT, UPLOAD_DIR
 from database import check_db_connection, create_db_tables, engine
 from services.attendance_service import sync_all_active_employees_today
 
@@ -105,4 +105,4 @@ def api_status():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("main:app", host="http:/localhost", port=8000, reload=True, app_dir=BASE_DIR)
+    uvicorn.run("main:app", host=BACKEND_HOST, port=BACKEND_PORT, reload=True, app_dir=BASE_DIR)

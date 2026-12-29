@@ -290,6 +290,10 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert assigned["manager_id"] == mgr1["emp_id"]
         assert assigned["hr_id"] == hr["emp_id"]
         assert assigned["hr_name"] == "Test HR"
+        assert assigned["employee_code"].startswith("EMP-")
+
+        _, code_dir = _req(base_url, "GET", f"/employees/directory?q={assigned['employee_code']}", headers=h_emp1)
+        assert any(d["id"] == created["id"] and d["employee_code"] == assigned["employee_code"] for d in code_dir), code_dir
 
         # Non-Admin cannot delete; Admin cannot self-delete; Admin can delete employee
         assert _req(base_url, "DELETE", f"/employees/{created['id']}", headers=h_hr)[0] == 403
@@ -1266,7 +1270,7 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Optional — upload, edit framing, or remove anytime" not in html
         assert "Vertical Adjust" not in html
         assert "Add Profile Photo (Optional)" not in html
-        assert "Search employees by name..." in html
+        assert "search by employee name or empid" in html.lower()
         assert "Leave & On-Duty Balances" not in html
         leaves_page_src = src_map["pages/LeavesPage.jsx"]
         assert "Leave Balances" in leaves_page_src
@@ -1284,6 +1288,11 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "LETITBEX AI Solutions" in src_map["layouts/PortalLayout.jsx"]
         team_page_all_src = src_map["pages/TeamPage.jsx"]
         assert "is_notice_period" in team_page_all_src
+        assert "employment_type" not in team_page_all_src
+        assert "Contract" not in html and "EMP / CN" not in html and "EMP/CN" not in html
+        assert "Contract" not in src_map["pages/DashboardPage.jsx"] and "CN" not in src_map["pages/DashboardPage.jsx"]
+        assert "Contract" not in src_map["pages/OrganizationPage.jsx"] and "CN" not in src_map["pages/OrganizationPage.jsx"]
+        assert "Contract" not in team_page_all_src and "CN" not in team_page_all_src
         assert "managerCandidates" in team_page_all_src
         assert '<option value="CGO">CGO</option>' in team_page_all_src
         assert "+ Apply Leave" in html
@@ -1536,6 +1545,12 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Clear All" in notif_tab_section
         assert "/notifications/${notif.id}" in notif_tab_section
         assert "/notifications/${notifId}" in notif_tab_section
+
+        from config import BACKEND_HOST, BACKEND_PORT
+        assert BACKEND_HOST == "127.0.0.1" and BACKEND_PORT == 8000
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py"), "r", encoding="utf-8") as mf:
+            main_src = mf.read()
+        assert "host=BACKEND_HOST" in main_src and "port=BACKEND_PORT" in main_src
         print("[PASS] Modular React Router UI, Delete button, Present/Absent status & shift timing verified")
         print("\nALL C:\\HRMS VERIFICATION CHECKS PASSED!")
     finally:

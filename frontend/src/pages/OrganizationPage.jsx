@@ -126,7 +126,7 @@ export default function OrganizationPage({ showToast }) {
           <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-sm flex flex-wrap items-center gap-2.5">
             <input
               type="text"
-              placeholder="Search name, email, location..."
+              placeholder="Search name, EmpId, email, location..."
               value={dirSearch}
               onChange={e => {
                 const val = e.target.value;

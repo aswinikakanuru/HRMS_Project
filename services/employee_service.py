@@ -758,6 +758,7 @@ def search_company_directory(session: Session, q: Optional[str] = None) -> list[
         items = [
             it for it in items
             if term in it.name.lower()
+            or term in (it.employee_code or "").lower()
         ]
     return items
 

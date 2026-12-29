@@ -252,7 +252,7 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
             value={dirQuery}
             onFocus={() => { if (dirQuery.trim()) setDirOpen(true); }}
             onChange={(e) => handleDirSearch(e.target.value)}
-            placeholder="Search employees by name..."
+            placeholder="Search by employee name or empId"
             className="w-full text-xs text-slate-800 placeholder-slate-400 bg-transparent focus:outline-none"
           />
           {dirQuery && (
@@ -275,10 +275,15 @@ export default function DashboardPage({ user, employee, showToast, onEmployeeUpd
                 key={p.id}
                 type="button"
                 onClick={() => { setSelectedPerson(p); setDirOpen(false); }}
-                className="w-full px-4 py-3 flex items-center gap-3 text-left hover:bg-indigo-50/50 transition"
+                className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-indigo-50/50 transition"
               >
-                <Avatar name={p.name} src={p.profile_pic} sizeClass="w-8 h-8 text-xs" />
-                <span className="text-xs font-semibold text-slate-900 truncate">{p.name}</span>
+                <div className="flex items-center gap-3 min-w-0">
+                  <Avatar name={p.name} src={p.profile_pic} sizeClass="w-8 h-8 text-xs" />
+                  <span className="text-xs font-semibold text-slate-900 truncate">{p.name}</span>
+                </div>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 flex-shrink-0">
+                  {p.employee_code}
+                </span>
               </button>
             ))}
           </div>
