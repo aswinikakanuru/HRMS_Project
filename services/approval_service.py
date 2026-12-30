@@ -25,6 +25,39 @@ def get_employee_user(session: Session, employee: Optional[Employee]) -> Optiona
     return session.get(User, employee.user_id)
 
 
+def get_team_teammates(session: Session, target_emp: Optional[Employee]) -> list[Employee]:
+    """
+    Return active employees who belong to target_emp's team (excluding target_emp):
+    - Reporting manager (target_emp.manager_id)
+    - Direct reportees (e.manager_id == target_emp.id)
+    - Peers with same reporting manager
+    - Teammates in same department or same project
+    Employees in unrelated teams/departments/projects are excluded.
+    """
+    if not target_emp or target_emp.id is None:
+        return []
+
+    all_emps = session.exec(
+        select(Employee).where(Employee.employee_status == "active")
+    ).all()
+    target_proj = (getattr(target_emp, "project_name", None) or "").strip().lower()
+
+    teammates: list[Employee] = []
+    for emp in all_emps:
+        if emp.id == target_emp.id:
+            continue
+        emp_proj = (getattr(emp, "project_name", None) or "").strip().lower()
+        same_manager = target_emp.manager_id is not None and (
+            emp.id == target_emp.manager_id or emp.manager_id == target_emp.manager_id
+        )
+        is_direct_report = emp.manager_id == target_emp.id
+        same_dept = target_emp.department_id is not None and emp.department_id == target_emp.department_id
+        same_proj = bool(target_proj and emp_proj == target_proj)
+        if same_manager or is_direct_report or same_dept or same_proj:
+            teammates.append(emp)
+    return teammates
+
+
 def get_visible_employee_ids(
     session: Session,
     current_user: User,

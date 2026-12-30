@@ -245,7 +245,7 @@ export default function App() {
           <Route path="attendance" element={<AttendancePage user={user} employee={employee} isApprover={isApprover} showToast={showToast} />} />
           <Route path="leaves" element={<LeavesPage user={user} employee={employee} isManager={isApprover} showToast={showToast} />} />
           <Route path="wfh" element={<WFHPage user={user} employee={employee} isManager={isApprover} showToast={showToast} />} />
-          <Route path="employees" element={<TeamPage user={user} isAdminOnly={isAdminOnly} isHROnly={isHROnly} showToast={showToast} />} />
+          <Route path="employees" element={<TeamPage user={user} employee={employee} isAdminOnly={isAdminOnly} isHROnly={isHROnly} onNotifsUpdated={fetchNotificationCount} showToast={showToast} />} />
           <Route path="helpdesk" element={<HelpDeskPage user={user} employee={employee} showToast={showToast} />} />
           <Route path="holidays" element={<HolidaysPage canManageHolidays={isHROnly} showToast={showToast} />} />
           <Route path="organization" element={<OrganizationPage user={user} showToast={showToast} />} />

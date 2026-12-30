@@ -11,6 +11,7 @@ from models.department import Department
 from models.designation import Designation
 from models.document import EmployeeDocument
 from models.employee import Employee
+from models.leave_request import LeaveRequest
 from models.notification import Notification
 from models.shift import Shift
 from models.user import User
@@ -78,6 +79,21 @@ def _get_clocked_in_today_ids(session: Session, emp_ids: list[int]) -> set[int]:
     return set(rows)
 
 
+def _get_on_leave_today_ids(session: Session, emp_ids: list[int]) -> set[int]:
+    if not emp_ids:
+        return set()
+    today_ist = datetime.now(IST).date()
+    rows = session.exec(
+        select(LeaveRequest.employee_id).where(
+            LeaveRequest.employee_id.in_(emp_ids),
+            LeaveRequest.status == "approved",
+            LeaveRequest.start_date <= today_ist,
+            LeaveRequest.end_date >= today_ist,
+        )
+    ).all()
+    return set(rows)
+
+
 def normalize_work_mode(raw: Optional[str]) -> str:
     if not raw or not str(raw).strip():
         return "On-site"
@@ -90,7 +106,12 @@ def normalize_work_mode(raw: Optional[str]) -> str:
     return WORK_MODE_MAP[key]
 
 
-def format_employee(session: Session, emp: Employee, clocked_in_ids: Optional[set[int]] = None) -> EmployeeResponse:
+def format_employee(
+    session: Session,
+    emp: Employee,
+    clocked_in_ids: Optional[set[int]] = None,
+    on_leave_ids: Optional[set[int]] = None,
+) -> EmployeeResponse:
     dept = session.get(Department, emp.department_id) if emp.department_id else None
     desig = session.get(Designation, emp.designation_id) if emp.designation_id else None
     mgr = session.get(Employee, emp.manager_id) if emp.manager_id else None
@@ -99,7 +120,11 @@ def format_employee(session: Session, emp: Employee, clocked_in_ids: Optional[se
     user = session.get(User, emp.user_id) if emp.user_id else None
     if clocked_in_ids is None:
         clocked_in_ids = _get_clocked_in_today_ids(session, [emp.id])
+    if on_leave_ids is None:
+        on_leave_ids = _get_on_leave_today_ids(session, [emp.id])
     is_in_today = emp.id in clocked_in_ids
+    is_on_leave = emp.id in on_leave_ids
+    today_status = "In" if is_in_today else ("On Leave" if is_on_leave else "Not in yet")
 
     return EmployeeResponse(
         id=emp.id,
@@ -142,7 +167,8 @@ def format_employee(session: Session, emp: Employee, clocked_in_ids: Optional[se
         is_notice_period=bool(getattr(emp, "is_notice_period", False)),
         notice_start_date=getattr(emp, "notice_start_date", None),
         is_clocked_in_today=is_in_today,
-        today_status="In" if is_in_today else "Not in yet",
+        is_on_leave_today=is_on_leave,
+        today_status=today_status,
     )
 
 
@@ -288,8 +314,10 @@ def get_scoped_employees(
         query = query.where(Employee.manager_id == manager_id)
 
     emps = session.exec(query.order_by(Employee.firstname, Employee.lastname)).all()
-    clocked_in_ids = _get_clocked_in_today_ids(session, [e.id for e in emps])
-    formatted = [format_employee(session, e, clocked_in_ids=clocked_in_ids) for e in emps]
+    emp_ids = [e.id for e in emps]
+    clocked_in_ids = _get_clocked_in_today_ids(session, emp_ids)
+    on_leave_ids = _get_on_leave_today_ids(session, emp_ids)
+    formatted = [format_employee(session, e, clocked_in_ids=clocked_in_ids, on_leave_ids=on_leave_ids) for e in emps]
 
     if project and project.strip():
         proj_term = project.strip().lower()
@@ -320,8 +348,10 @@ def get_scoped_employees(
 
 def get_all_employees(session: Session) -> list[EmployeeResponse]:
     emps = session.exec(select(Employee)).all()
-    clocked_in_ids = _get_clocked_in_today_ids(session, [e.id for e in emps])
-    return [format_employee(session, e, clocked_in_ids=clocked_in_ids) for e in emps]
+    emp_ids = [e.id for e in emps]
+    clocked_in_ids = _get_clocked_in_today_ids(session, emp_ids)
+    on_leave_ids = _get_on_leave_today_ids(session, emp_ids)
+    return [format_employee(session, e, clocked_in_ids=clocked_in_ids, on_leave_ids=on_leave_ids) for e in emps]
 
 
 def get_employee_by_id(session: Session, employee_id: int) -> EmployeeResponse:

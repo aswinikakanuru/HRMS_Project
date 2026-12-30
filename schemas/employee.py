@@ -181,6 +181,7 @@ class EmployeeResponse(BaseModel):
     is_notice_period: bool = False
     notice_start_date: Optional[date] = None
     is_clocked_in_today: bool = False
+    is_on_leave_today: bool = False
     today_status: str = "Not in yet"
 
     model_config = ConfigDict(from_attributes=True)

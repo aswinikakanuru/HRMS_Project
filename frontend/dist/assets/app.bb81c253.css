@@ -1273,6 +1273,9 @@ video {
   --tw-border-opacity: 1;
   border-color: rgb(254 205 211 / var(--tw-border-opacity, 1));
 }
+.border-rose-200\/80 {
+  border-color: rgb(254 205 211 / 0.8);
+}
 .border-rose-400 {
   --tw-border-opacity: 1;
   border-color: rgb(251 113 133 / var(--tw-border-opacity, 1));
@@ -1359,6 +1362,9 @@ video {
 }
 .bg-amber-50\/70 {
   background-color: rgb(255 251 235 / 0.7);
+}
+.bg-amber-50\/80 {
+  background-color: rgb(255 251 235 / 0.8);
 }
 .bg-amber-600 {
   --tw-bg-opacity: 1;
@@ -1878,9 +1884,16 @@ video {
   --tw-text-opacity: 1;
   color: rgb(146 64 14 / var(--tw-text-opacity, 1));
 }
+.text-amber-800\/70 {
+  color: rgb(146 64 14 / 0.7);
+}
 .text-amber-900 {
   --tw-text-opacity: 1;
   color: rgb(120 53 15 / var(--tw-text-opacity, 1));
+}
+.text-amber-950 {
+  --tw-text-opacity: 1;
+  color: rgb(69 26 3 / var(--tw-text-opacity, 1));
 }
 .text-emerald-600 {
   --tw-text-opacity: 1;
@@ -1943,6 +1956,9 @@ video {
 .text-rose-700 {
   --tw-text-opacity: 1;
   color: rgb(190 18 60 / var(--tw-text-opacity, 1));
+}
+.text-rose-800\/90 {
+  color: rgb(159 18 57 / 0.9);
 }
 .text-rose-950 {
   --tw-text-opacity: 1;
@@ -2343,6 +2359,11 @@ body.hrms-dark .bg-slate-100 {
   background-color: rgb(255 255 255 / 0.05);
 }
 
+.hover\:text-amber-950:hover {
+  --tw-text-opacity: 1;
+  color: rgb(69 26 3 / var(--tw-text-opacity, 1));
+}
+
 .hover\:text-indigo-600:hover {
   --tw-text-opacity: 1;
   color: rgb(79 70 229 / var(--tw-text-opacity, 1));
@@ -2638,6 +2659,10 @@ body.hrms-dark .bg-slate-100 {
 
   .lg\:grid-cols-3 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .lg\:grid-cols-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .lg\:flex-row {

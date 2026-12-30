@@ -1,8 +1,9 @@
-export const API_BASE = window.location.origin.includes(':5173')
-  ? ''
-  : window.location.origin.includes(':8000')
-  ? window.location.origin
-  : 'http://127.0.0.1:8000';
+const envApiUrl = (process.env.REACT_APP_API_URL || '').trim().replace(/\/+$/, '');
+if (!envApiUrl) {
+  throw new Error('REACT_APP_API_URL is not configured in frontend/.env');
+}
+
+export const API_BASE = envApiUrl;
 
 export async function api(endpoint, method = 'GET', body = null) {
   const token = sessionStorage.getItem('hrms_token');

@@ -93,6 +93,10 @@ class TeamTodayPerson(BaseModel):
     is_late: bool = False
     late_minutes: int = 0
     late_seconds: int = 0
+    leave_start_date: Optional[date] = None
+    leave_end_date: Optional[date] = None
+    leave_type_name: Optional[str] = None
+    is_my_team: bool = True
 
 
 class TeamTodaySummaryResponse(BaseModel):
@@ -100,9 +104,11 @@ class TeamTodaySummaryResponse(BaseModel):
     on_time_count: int
     late_arrivals_count: int
     not_in_yet_count: int
+    on_leave_count: int = 0
     employees_on_time: list[TeamTodayPerson]
     late_arrivals: list[TeamTodayPerson]
     not_in_yet: list[TeamTodayPerson]
+    on_leave_today: list[TeamTodayPerson] = []
 
 
 class AttendanceClockResponse(BaseModel):

@@ -10,6 +10,7 @@ from models.employee import Employee
 from models.leave_approval import LeaveApproval
 from models.leave_request import LeaveRequest
 from models.leave_type import LeaveType
+from models.notification import Notification
 from models.user import User
 from schemas.leave import LeaveApplyRequest, LeaveResponse, LeaveReviewRequest, LeaveTypeCreate
 from services.approval_service import (
@@ -18,6 +19,7 @@ from services.approval_service import (
     filter_pending_for_reviewer,
     get_employee_user,
     get_initial_approval_state,
+    get_team_teammates,
     get_visible_employee_ids,
     is_ceo_user,
     notify_initial_approvers,
@@ -368,6 +370,53 @@ def _format_leave(session: Session, l: LeaveRequest) -> LeaveResponse:
     )
 
 
+def _notify_team_on_leave_approved(
+    session: Session,
+    emp: Optional[Employee],
+    leave_req: LeaveRequest,
+    leave_type_name: Optional[str] = None,
+) -> None:
+    """Notify only the employee's team members when their leave is approved."""
+    if not emp:
+        return
+    teammates = get_team_teammates(session, emp)
+    if not teammates:
+        return
+
+    teammate_user_ids = [t.user_id for t in teammates if t.user_id and t.user_id != emp.user_id]
+    if not teammate_user_ids:
+        return
+
+    active_users = session.exec(
+        select(User).where(User.id.in_(teammate_user_ids), User.is_active == True)
+    ).all()
+    if not active_users:
+        return
+
+    full_name = f"{emp.firstname} {emp.lastname}".strip()
+    lt_label = f" ({leave_type_name})" if leave_type_name else ""
+    if leave_req.start_date == leave_req.end_date:
+        date_text = f"on {leave_req.start_date}"
+    else:
+        date_text = f"from {leave_req.start_date} to {leave_req.end_date}"
+
+    title = f"Team Member On Leave: {full_name}"
+    message = f"{full_name} is on leave {date_text}{lt_label}."
+    now_utc = datetime.now(timezone.utc)
+
+    for u in active_users:
+        session.add(
+            Notification(
+                user_id=u.id,
+                title=title,
+                message=message,
+                is_read=False,
+                created_at=now_utc,
+            )
+        )
+    session.commit()
+
+
 def apply_leave(session: Session, employee_id: int, data: LeaveApplyRequest) -> LeaveResponse:
     if data.end_date < data.start_date:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="End date cannot be earlier than start date")
@@ -450,6 +499,9 @@ def apply_leave(session: Session, employee_id: int, data: LeaveApplyRequest) -> 
     session.add(new_leave)
     session.commit()
     session.refresh(new_leave)
+
+    if init_state["status"] == "approved" and emp:
+        _notify_team_on_leave_approved(session, emp, new_leave, leave_type.name)
 
     if init_state["status"] != "approved" and emp:
         notif_title = "New Leave Application"
@@ -549,6 +601,11 @@ def review_leave(
     session.add(approval)
     session.commit()
     session.refresh(approval)
+
+    if new_status == "approved" and req_emp:
+        lt_obj = session.get(LeaveType, leave_req.leave_type_id) if leave_req.leave_type_id else None
+        _notify_team_on_leave_approved(session, req_emp, leave_req, lt_obj.name if lt_obj else None)
+
     return approval
 
 

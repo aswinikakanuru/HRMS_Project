@@ -3,7 +3,7 @@ import { api } from '../api/client';
 import Avatar from '../components/Avatar';
 import { formatArrivalLabel, formatClockTime12, isRecordLate } from '../utils/formatters';
 
-export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
+export default function TeamPage({ user, employee, isAdminOnly, isHROnly, onNotifsUpdated, showToast }) {
   const [employees, setEmployees] = useState([]);
   const [allEmployees, setAllEmployees] = useState([]);
   const [departments, setDepartments] = useState([]);
@@ -15,10 +15,13 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
     on_time_count: 0,
     late_arrivals_count: 0,
     not_in_yet_count: 0,
+    on_leave_count: 0,
     employees_on_time: [],
     late_arrivals: [],
     not_in_yet: [],
+    on_leave_today: [],
   });
+  const [teamLeaveNotifs, setTeamLeaveNotifs] = useState([]);
   const [summaryModal, setSummaryModal] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
 
@@ -68,11 +71,12 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
       if (search) url += `&q=${encodeURIComponent(search)}`;
       if (dId) url += `&department_id=${dId}`;
       if (mId) url += `&manager_id=${mId}`;
-      const [emps, depts, desigs, tSum] = await Promise.all([
+      const [emps, depts, desigs, tSum, unreadNotifs] = await Promise.all([
         api(url),
         api('/departments/'),
         api('/designations/'),
         api('/attendance/team-today-summary').catch(() => null),
+        api('/notifications/?unread_only=true').catch(() => []),
       ]);
       setEmployees(emps);
       if (!search && !dId && !mId) setAllEmployees(emps);
@@ -80,8 +84,21 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
       setDepartments(depts);
       setDesignations(desigs);
       if (tSum) setTodaySummary(tSum);
+      if (Array.isArray(unreadNotifs)) {
+        setTeamLeaveNotifs(
+          unreadNotifs.filter(n => (n.title || '').startsWith('Team Member On Leave:'))
+        );
+      }
     } catch {}
   }, [q, deptFilter, mgrFilter, isAdminOnly, isHROnly, allEmployees.length]);
+
+  const handleDismissTeamLeaveNotif = async (notifId) => {
+    setTeamLeaveNotifs(prev => prev.filter(n => n.id !== notifId));
+    try {
+      await api(`/notifications/${notifId}`);
+      if (onNotifsUpdated) onNotifsUpdated();
+    } catch {}
+  };
 
   useEffect(() => { loadDirectory(); }, []);
 
@@ -257,6 +274,17 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
     ...(todaySummary?.employees_on_time || []).map(p => p.id),
     ...(todaySummary?.late_arrivals || []).map(p => p.id),
   ]);
+  const onLeaveIdSet = new Set((todaySummary?.on_leave_today || []).map(p => p.id));
+  const myTeamOnLeaveToday = (todaySummary?.on_leave_today || []).filter(
+    p => p.is_my_team !== false && p.id !== employee?.id
+  );
+  const myTeamOnLeaveMessageKeys = new Set(
+    myTeamOnLeaveToday.map(p => `${(p.name || '').trim().toLowerCase()}`)
+  );
+  const extraTeamLeaveNotifs = teamLeaveNotifs.filter(n => {
+    const titleName = (n.title || '').replace(/^Team Member On Leave:\s*/i, '').trim().toLowerCase();
+    return !myTeamOnLeaveMessageKeys.has(titleName) || (n.message || '').includes('from ');
+  });
 
   const groupedTeams = Object.entries(
     employees.reduce((acc, emp) => {
@@ -273,8 +301,75 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
 
   return (
     <div className="space-y-6">
+      {/* Team-Only Leave Notifications */}
+      {(myTeamOnLeaveToday.length > 0 || extraTeamLeaveNotifs.length > 0) && (
+        <div className="space-y-2">
+          {myTeamOnLeaveToday.map(person => (
+            <div
+              key={`team-leave-today-${person.id}`}
+              className="rounded-2xl border border-rose-200/80 bg-rose-50/70 p-4 shadow-sm flex items-center justify-between gap-4"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Avatar name={person.name} src={person.profile_pic} sizeClass="w-9 h-9 text-xs" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-rose-600 text-white">
+                      Team Leave
+                    </span>
+                    <span className="text-xs font-bold text-rose-950">
+                      {person.name} is on leave
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-rose-800/90 mt-0.5">
+                    {person.leave_start_date === person.leave_end_date
+                      ? `On leave today (${person.leave_start_date})`
+                      : `On leave from ${person.leave_start_date} to ${person.leave_end_date}`}
+                    {person.leave_type_name ? ` · ${person.leave_type_name}` : ''}
+                    {person.department_name ? ` · ${person.department_name}` : ''}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSummaryModal('on_leave')}
+                className="text-xs font-semibold text-rose-700 hover:underline flex-shrink-0"
+              >
+                View
+              </button>
+            </div>
+          ))}
+          {extraTeamLeaveNotifs.map(n => (
+            <div
+              key={`team-leave-notif-${n.id}`}
+              className="rounded-2xl border border-amber-200/80 bg-amber-50/80 p-4 shadow-sm flex items-start justify-between gap-4"
+            >
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-600 text-white">
+                    Team Leave
+                  </span>
+                  <span className="text-xs font-bold text-amber-950">{n.title}</span>
+                  {n.created_at && (
+                    <span className="text-[10px] text-amber-800/70">{new Date(n.created_at).toLocaleString()}</span>
+                  )}
+                </div>
+                <div className="text-xs text-amber-900">{n.message}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleDismissTeamLeaveNotif(n.id)}
+                title="Dismiss notification"
+                className="text-xs font-bold text-amber-800/70 hover:text-amber-950 px-2 py-1 rounded-lg"
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Keka-Style Today Team Attendance Summary Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col justify-between gap-4">
           <div className="text-xs font-semibold text-slate-600">Employees On Time today</div>
           <div className="flex items-end justify-between gap-3">
@@ -344,6 +439,20 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
             </div>
           )}
         </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm flex flex-col justify-between gap-4">
+          <div className="text-xs font-semibold text-slate-600">On Leave today</div>
+          <div className="flex items-end justify-between gap-3">
+            <div className="text-3xl font-extrabold text-rose-600">{todaySummary?.on_leave_count ?? 0}</div>
+            <button
+              type="button"
+              onClick={() => setSummaryModal('on_leave')}
+              className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 hover:underline"
+            >
+              View Employees
+            </button>
+          </div>
+        </div>
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -399,6 +508,7 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {groupMembers.map(emp => {
                   const isInToday = Boolean(emp.is_clocked_in_today || emp.today_status === 'In' || clockedInIdSet.has(emp.id));
+                  const isOnLeaveToday = !isInToday && Boolean(emp.is_on_leave_today || emp.today_status === 'On Leave' || onLeaveIdSet.has(emp.id));
                   return (
                   <div key={emp.id} className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm hover:shadow-md transition">
                     <div className="flex items-start justify-between gap-3">
@@ -426,11 +536,13 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                         className={`inline-flex items-center gap-1.5 text-[10px] px-2.5 py-0.5 rounded-full font-semibold flex-shrink-0 ${
                           isInToday
                             ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                            : isOnLeaveToday
+                            ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
                             : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
                         }`}
                       >
-                        <span className={`w-1.5 h-1.5 rounded-full ${isInToday ? 'bg-emerald-500' : 'bg-amber-400'}`} />
-                        <span>{isInToday ? 'In' : 'Not in yet'}</span>
+                        <span className={`w-1.5 h-1.5 rounded-full ${isInToday ? 'bg-emerald-500' : isOnLeaveToday ? 'bg-rose-500' : 'bg-amber-400'}`} />
+                        <span>{isInToday ? 'In' : isOnLeaveToday ? 'On Leave' : 'Not in yet'}</span>
                       </span>
                     </div>
                     <div className="mt-4 pt-3 border-t border-slate-100 text-[11px] text-slate-600 space-y-1.5">
@@ -524,6 +636,8 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                   ? `Employees On Time today (${todaySummary?.on_time_count ?? 0})`
                   : summaryModal === 'late'
                   ? `Late Arrivals today (${todaySummary?.late_arrivals_count ?? 0})`
+                  : summaryModal === 'on_leave'
+                  ? `On Leave today (${todaySummary?.on_leave_count ?? 0})`
                   : `Not in yet today (${todaySummary?.not_in_yet_count ?? 0})`}
               </h3>
               <button type="button" onClick={() => setSummaryModal(null)} className="text-slate-400 hover:text-slate-600">✕</button>
@@ -534,6 +648,8 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                   ? (todaySummary?.employees_on_time || [])
                   : summaryModal === 'late'
                   ? (todaySummary?.late_arrivals || [])
+                  : summaryModal === 'on_leave'
+                  ? (todaySummary?.on_leave_today || [])
                   : (todaySummary?.not_in_yet || []);
                 if (list.length === 0) {
                   return <div className="py-8 text-center text-xs text-slate-400">No employees in this category today.</div>;
@@ -550,7 +666,20 @@ export default function TeamPage({ user, isAdminOnly, isHROnly, showToast }) {
                       </div>
                     </div>
                     <div className="text-right flex-shrink-0">
-                      {summaryModal === 'not_in' ? (
+                      {summaryModal === 'on_leave' ? (
+                        <div className="flex flex-col items-end gap-0.5">
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 ring-1 ring-rose-200">
+                            On Leave{person.leave_type_name ? ` · ${person.leave_type_name}` : ''}
+                          </span>
+                          {person.leave_start_date && (
+                            <span className="text-[10px] text-slate-500">
+                              {person.leave_start_date === person.leave_end_date
+                                ? person.leave_start_date
+                                : `${person.leave_start_date} → ${person.leave_end_date}`}
+                            </span>
+                          )}
+                        </div>
+                      ) : summaryModal === 'not_in' ? (
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600">
                           Not Clocked In
                         </span>

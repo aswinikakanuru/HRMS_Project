@@ -13,6 +13,7 @@ from models.designation import Designation
 from models.employee import Employee
 from models.holiday import Holiday
 from models.leave_request import LeaveRequest
+from models.leave_type import LeaveType
 from models.overtime_request import OvertimeRequest
 from models.regularisation_request import RegularisationRequest
 from models.shift import Shift
@@ -35,6 +36,7 @@ from services.approval_service import (
     filter_pending_for_reviewer,
     get_employee_user,
     get_initial_approval_state,
+    get_team_teammates,
     get_visible_employee_ids,
     notify_initial_approvers,
     process_tier_review,
@@ -776,9 +778,11 @@ def get_team_today_summary(
                 on_time_count=0,
                 late_arrivals_count=0,
                 not_in_yet_count=0,
+                on_leave_count=0,
                 employees_on_time=[],
                 late_arrivals=[],
                 not_in_yet=[],
+                on_leave_today=[],
             )
         emp_query = emp_query.where(Employee.id.in_(visible_ids))
 
@@ -790,14 +794,17 @@ def get_team_today_summary(
             on_time_count=0,
             late_arrivals_count=0,
             not_in_yet_count=0,
+            on_leave_count=0,
             employees_on_time=[],
             late_arrivals=[],
             not_in_yet=[],
+            on_leave_today=[],
         )
 
     dept_map = {d.id: d.name for d in session.exec(select(Department)).all()}
     desig_map = {d.id: d.title for d in session.exec(select(Designation)).all()}
     shift_map = {s.id: s for s in session.exec(select(Shift)).all()}
+    leave_type_map = {lt.id: lt.name for lt in session.exec(select(LeaveType)).all()}
     gs_shift = session.exec(select(Shift).where(Shift.code == "GS")).first()
 
     att_today_map = {
@@ -809,27 +816,48 @@ def get_team_today_summary(
             )
         ).all()
     }
-    on_leave_ids = {
-        lr.employee_id
-        for lr in session.exec(
-            select(LeaveRequest).where(
-                LeaveRequest.employee_id.in_(emp_ids),
-                LeaveRequest.status == "approved",
-                LeaveRequest.start_date <= today_ist,
-                LeaveRequest.end_date >= today_ist,
-            )
-        ).all()
-    }
+    on_leave_map: dict[int, LeaveRequest] = {}
+    for lr in session.exec(
+        select(LeaveRequest).where(
+            LeaveRequest.employee_id.in_(emp_ids),
+            LeaveRequest.status == "approved",
+            LeaveRequest.start_date <= today_ist,
+            LeaveRequest.end_date >= today_ist,
+        )
+    ).all():
+        on_leave_map.setdefault(lr.employee_id, lr)
+    on_leave_ids = set(on_leave_map.keys())
+    my_team_ids = {t.id for t in get_team_teammates(session, current_emp)} if current_emp else set()
 
     on_time: list[TeamTodayPerson] = []
     late_arrivals: list[TeamTodayPerson] = []
     not_in_yet: list[TeamTodayPerson] = []
+    on_leave_today: list[TeamTodayPerson] = []
 
     for emp in emps:
         att = att_today_map.get(emp.id)
         full_name = f"{emp.firstname} {emp.lastname}".strip()
         dept_name = dept_map.get(emp.department_id) if emp.department_id else None
         desig_title = desig_map.get(emp.designation_id) if emp.designation_id else None
+        is_teammate = (emp.id in my_team_ids) if current_emp else False
+
+        if emp.id in on_leave_ids:
+            lr = on_leave_map[emp.id]
+            on_leave_today.append(
+                TeamTodayPerson(
+                    id=emp.id,
+                    employee_code=emp.employee_code,
+                    name=full_name,
+                    email=emp.email,
+                    department_name=dept_name,
+                    designation_title=desig_title,
+                    profile_pic=emp.profile_pic,
+                    leave_start_date=lr.start_date,
+                    leave_end_date=lr.end_date,
+                    leave_type_name=leave_type_map.get(lr.leave_type_id, "Leave"),
+                    is_my_team=is_teammate,
+                )
+            )
 
         if att and att.check_in is not None:
             shift = shift_map.get(att.shift_id) if att.shift_id else (shift_map.get(emp.shift_id) if emp.shift_id else gs_shift)
@@ -854,6 +882,7 @@ def get_team_today_summary(
                 is_late=is_late,
                 late_minutes=late_minutes,
                 late_seconds=late_seconds,
+                is_my_team=is_teammate,
             )
             if is_late and (late_seconds > 0 or late_minutes > 0):
                 late_arrivals.append(person)
@@ -869,6 +898,7 @@ def get_team_today_summary(
                     department_name=dept_name,
                     designation_title=desig_title,
                     profile_pic=emp.profile_pic,
+                    is_my_team=is_teammate,
                 )
             )
 
@@ -877,9 +907,11 @@ def get_team_today_summary(
         on_time_count=len(on_time),
         late_arrivals_count=len(late_arrivals),
         not_in_yet_count=len(not_in_yet),
+        on_leave_count=len(on_leave_today),
         employees_on_time=on_time,
         late_arrivals=late_arrivals,
         not_in_yet=not_in_yet,
+        on_leave_today=on_leave_today,
     )
 
 

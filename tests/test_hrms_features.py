@@ -196,6 +196,7 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         h_mgr1 = _login(base_url, mgr1["email"], pw)
         h_mgr2 = _login(base_url, mgr2["email"], pw)
         h_emp1 = _login(base_url, emp1["email"], pw)
+        h_emp2 = _login(base_url, emp2["email"], pw)
         st_bad_mail, bad_mail_res = _req(base_url, "POST", "/auth/login-json", {"email": f"unknown_{rand_tag}@example.com", "password": pw})
         assert st_bad_mail == 401 and bad_mail_res["detail"] == "Invalid email", bad_mail_res
         st_bad_pw, bad_pw_res = _req(base_url, "POST", "/auth/login-json", {"email": emp1["email"], "password": "WrongPassword@999"})
@@ -346,9 +347,22 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         _, emp1_lv_list = _req(base_url, "GET", "/leaves/my-leaves", headers=h_emp1)
         assert next(l for l in emp1_lv_list if l["id"] == emp_lv["id"])["status"] == "approved"
 
-        # Requester receives "Leave Approved" notification
+        # Requester receives "Leave Approved" notification; ONLY requester's team receives "Team Member On Leave"
         _, emp1_notifs_after_app = _req(base_url, "GET", "/notifications/", headers=h_emp1)
         assert any(n["title"] == "Leave Approved" for n in emp1_notifs_after_app), emp1_notifs_after_app
+        _, adm_notifs_team_lv = _req(base_url, "GET", "/notifications/", headers=h_adm)
+        assert any(
+            n["title"] == "Team Member On Leave: Eng Member" and "Eng Member is on leave" in n["message"]
+            for n in adm_notifs_team_lv
+        ), adm_notifs_team_lv
+        _, mgr1_notifs_team_lv = _req(base_url, "GET", "/notifications/", headers=h_mgr1)
+        assert any(
+            n["title"] == "Team Member On Leave: Eng Member" and "Eng Member is on leave" in n["message"]
+            for n in mgr1_notifs_team_lv
+        ), mgr1_notifs_team_lv
+        for outside_hdr in (h_emp2, h_mgr2, h_hr2):
+            _, out_notifs = _req(base_url, "GET", "/notifications/", headers=outside_hdr)
+            assert all("Eng Member" not in n["title"] and "Eng Member is on leave" not in n["message"] for n in out_notifs), out_notifs
 
         # Leave rejection also notifies requester ("Leave Rejected") & HR ("Leave Rejected by Manager")
         st_lv_rej, emp_lv_rej = _req(base_url, "POST", "/leaves/apply", body={"leave_type_id": lt_id, "start_date": d3, "end_date": d3, "reason": "Personal trip"}, headers=h_emp1)
@@ -885,7 +899,27 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         card_mgr1 = next(e for e in mgr1_emp_cards if e["id"] == mgr1["emp_id"])
         assert card_emp1["is_clocked_in_today"] is True and card_emp1["today_status"] == "In", card_emp1
         assert card_mgr1["is_clocked_in_today"] is False and card_mgr1["today_status"] == "Not in yet", card_mgr1
-        print("[PASS] Attendance clock-in late_seconds & team today summary (On Time / Late Arrivals / Not in yet) verified")
+
+        # Approved leave covering today shows in My Team (on_leave_today + card status) ONLY for that team
+        today_str = datetime.now(IST).date().isoformat()
+        st_adm_today_lv, adm_today_lv = _req(
+            base_url,
+            "POST",
+            "/leaves/apply",
+            body={"leave_type_id": lt_id, "start_date": today_str, "end_date": today_str, "reason": "Personal leave today"},
+            headers=h_adm,
+        )
+        assert st_adm_today_lv == 201 and adm_today_lv["status"] == "pending_hr", adm_today_lv
+        assert _req(base_url, "POST", f"/leaves/{adm_today_lv['id']}/review", body={"action": "approved"}, headers=h_hr)[1]["decision"] == "approved"
+        _, tts_emp1_leave = _req(base_url, "GET", "/attendance/team-today-summary", headers=h_emp1)
+        assert any(p["id"] == adm["emp_id"] and p["is_my_team"] is True for p in tts_emp1_leave["on_leave_today"]), tts_emp1_leave
+        assert tts_emp1_leave["on_leave_count"] == len(tts_emp1_leave["on_leave_today"])
+        _, tts_emp2_leave = _req(base_url, "GET", "/attendance/team-today-summary", headers=h_emp2)
+        assert all(p["id"] != adm["emp_id"] for p in tts_emp2_leave["on_leave_today"]), tts_emp2_leave
+        _, emp1_cards_leave = _req(base_url, "GET", "/employees/?scope=auto", headers=h_emp1)
+        card_adm_lv = next(e for e in emp1_cards_leave if e["id"] == adm["emp_id"])
+        assert card_adm_lv["is_on_leave_today"] is True and card_adm_lv["today_status"] == "On Leave", card_adm_lv
+        print("[PASS] Attendance clock-in late_seconds & team today summary (On Time / Late Arrivals / Not in yet / On Leave) verified")
 
         # Auto-daily Attendance Log & Calendar (Week Off, Holiday, Absent/Present) + 9:30-18:30
         today_ist_d = datetime.now(IST).date()
@@ -1476,10 +1510,13 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         assert "Employees On Time today" in html
         assert "Late Arrivals today" in html
         assert "Not in yet today" in html
+        assert "On Leave today" in html
         assert "/attendance/team-today-summary" in html
         team_page_src = src_map["pages/TeamPage.jsx"]
+        assert "Team Member On Leave:" in team_page_src
+        assert "is on leave" in team_page_src
         team_card_block = team_page_src.split("groupedTeams.map")[1].split("groupedTeams")[0] if "groupedTeams.map" in team_page_src else team_page_src
-        assert "{isInToday ? 'In' : 'Not in yet'}" in team_card_block
+        assert "{isInToday ? 'In' : isOnLeaveToday ? 'On Leave' : 'Not in yet'}" in team_card_block
         assert "{emp.leadership_title || emp.role}" not in team_card_block
         assert "flex items-start justify-between" in team_card_block and "flex-shrink-0" in team_card_block
         assert "View Employees" in html
@@ -1551,6 +1588,17 @@ def test_end_to_end_five_roles_admin_onboarding_and_ui():
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py"), "r", encoding="utf-8") as mf:
             main_src = mf.read()
         assert "host=BACKEND_HOST" in main_src and "port=BACKEND_PORT" in main_src
+
+        frontend_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend")
+        frontend_env_path = os.path.join(frontend_dir, ".env")
+        assert os.path.isfile(frontend_env_path), f"Missing frontend .env at {frontend_env_path}"
+        frontend_env_src = open(frontend_env_path, encoding="utf-8").read()
+        assert "REACT_APP_API_URL=http://127.0.0.1:8000" in frontend_env_src
+        webpack_src = open(os.path.join(frontend_dir, "webpack.config.js"), encoding="utf-8").read()
+        assert "DefinePlugin" in webpack_src and "process.env.REACT_APP_API_URL" in webpack_src
+        assert "127.0.0.1:8000" not in webpack_src and "localhost:8000" not in webpack_src
+        assert "process.env.REACT_APP_API_URL" in api_fn_section
+        assert "127.0.0.1:8000" not in api_fn_section and "localhost:8000" not in api_fn_section
         print("[PASS] Modular React Router UI, Delete button, Present/Absent status & shift timing verified")
         print("\nALL C:\\HRMS VERIFICATION CHECKS PASSED!")
     finally:
